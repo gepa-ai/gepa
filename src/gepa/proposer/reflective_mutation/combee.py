@@ -474,21 +474,22 @@ class ComBEEReflectionLM:
     ) -> tuple[ReflectionProposal, ComBEEReflectionLM]:
         """Reflect one job.
 
-        Outside a failed batched attempt this is uncached. With
-        ``batch_reflection=True`` and a batch-capable LM it uses the two-wave
-        path (the job's maps as one wave; a singleton reduce as a plain call).
-        Otherwise it is the sequential #307 pass. During the engine's per-job
-        recovery path it replays the matching logical call slots, so completed
-        work is reused without treating equal prompts from different jobs as
-        the same completion.
+        Outside a failed attempt this is uncached. It runs as a one-job
+        ``reflect_many`` attempt: with ``batch_reflection=True`` and a
+        batch-capable LM it uses the two-wave path (the job's maps as one wave;
+        a singleton reduce as a plain call), otherwise the sequential #307
+        pass. During the engine's per-job recovery path, or a retry after a
+        failed ``reflect()``, it replays the matching logical call slots, so
+        completed work is reused without treating equal prompts from different
+        jobs as the same completion.
         """
         if self._active_job_idx is not None:
             return self._reflect(candidate, reflective_dataset, components_to_update, self._active_job_idx)
         if self._attempt is None:
-            if self._batch_reflection and callable(getattr(self.lm, "batch_complete", None)):
-                # Two-wave path: the job's map calls form one batched wave.
-                return self.reflect_many([(candidate, reflective_dataset, components_to_update)])[0]
-            return self._reflect(candidate, reflective_dataset, components_to_update, None)
+            # Both transports go through the attempt, so a failed single-job
+            # call restores the shuffle stream and keeps its paid calls for
+            # the retry; a successful one leaves no cache behind.
+            return self.reflect_many([(candidate, reflective_dataset, components_to_update)])[0]
 
         attempt = self._attempt
         job_idx = attempt.next_fallback_job_idx
