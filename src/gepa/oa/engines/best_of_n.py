@@ -136,6 +136,13 @@ class BestOfNEngine:
         n_samples = 0
         n_parse_failures = 0
 
+        # Prefer training examples and fall back to validation examples for val-only tasks.
+        examples = task.train_set or task.val_set or []
+        use_batch_evaluator = len(examples) > 1 and server.batch_fn is not None
+        # A grouped request runs all of its evaluations at once. Check that the
+        # whole group fits before paying for a proposal or calling the evaluator.
+        required_evals = len(examples) if use_batch_evaluator else 1
+
         while True:
             if self.max_n is not None and n_samples >= self.max_n:
                 break
@@ -145,7 +152,8 @@ class BestOfNEngine:
                 # summed in only by the api's final report.
                 if lm.total_cost >= self.max_token_cost:
                     break
-            if budget.max_evals is not None and budget.remaining is not None and budget.remaining <= 0:
+            remaining = budget.remaining
+            if remaining is not None and remaining < required_evals:
                 break
 
             try:
@@ -168,19 +176,13 @@ class BestOfNEngine:
                 )
                 continue
 
-            # Score the candidate on whatever dataset defines the task. Prefer
-            # the train_set; fall back to the val_set for val-only tasks (a
-            # dataset evaluator needs an example, so the no-example branch below
-            # would raise a TypeError inside the evaluator). Only when the task
-            # carries no per-example data at all do we evaluate example-free.
-            examples = task.train_set or task.val_set
             try:
                 if examples:
-                    scores = []
-                    for ex in examples:
-                        s, _info = server.evaluate(candidate, ex)
-                        scores.append(s)
-                    score = sum(scores) / len(scores) if scores else float("-inf")
+                    if use_batch_evaluator:
+                        scores = [score for score, _ in server.evaluate_batch([(candidate, ex) for ex in examples])]
+                    else:
+                        scores = [server.evaluate(candidate, ex)[0] for ex in examples]
+                    score = sum(scores) / len(scores)
                 else:
                     score, _info = server.evaluate(candidate)
             except BudgetExhausted:
