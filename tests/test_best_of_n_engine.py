@@ -19,11 +19,14 @@ Two bugs, both in the ``run()`` eval block:
 
 from __future__ import annotations
 
+import pytest
+
 import gepa.oa.engines.best_of_n as bon
 from gepa.oa.budget import BudgetTracker
 from gepa.oa.config import OptimizeAnythingConfig
 from gepa.oa.eval_server import EvalServer
 from gepa.oa.task import Task
+from gepa.optimize_anything import optimize_anything
 
 
 class _FakeLM:
@@ -92,3 +95,65 @@ def test_val_only_task_scores_over_val_set(monkeypatch):
     # eval_fn ignores the candidate, so every sample scores mean(0.2, 0.8)=0.5.
     assert result.best_score == 0.5
     assert budget.used == 3 * len(val)  # 3 samples × 2 val examples, no crash
+
+
+@pytest.mark.parametrize("batch_only", [False, True])
+def test_optimize_anything_groups_best_of_n_scores_by_candidate(monkeypatch, tmp_path, batch_only):
+    monkeypatch.setattr(bon, "LM", _FakeLM)
+    grouped_calls = []
+
+    def evaluate(candidate, example):
+        return 1.0 if candidate == "candidate-1" else 0.0
+
+    def batch_evaluate(pairs):
+        grouped_calls.append(pairs)
+        return [((0.5 if candidate == "candidate-1" else 1.0) + example / 10, {}) for candidate, example in pairs]
+
+    result = optimize_anything(
+        seed_candidate="seed",
+        evaluator=None if batch_only else evaluate,
+        batch_evaluator=batch_evaluate,
+        dataset=None if batch_only else [1, 3],
+        valset=[1, 3] if batch_only else [9],
+        config=OptimizeAnythingConfig(
+            engine="best_of_n",
+            max_evals=4,
+            engine_config={"max_n": 2},
+            output_dir=str(tmp_path),
+        ),
+    )
+
+    assert grouped_calls == [
+        [("candidate-1", 1), ("candidate-1", 3)],
+        [("candidate-2", 1), ("candidate-2", 3)],
+    ]
+    assert result.best_candidate == "candidate-2"
+    assert result.best_score == pytest.approx(1.2)
+    assert result.total_evals == 4
+    assert [entry["score"] for entry in result.eval_log] == pytest.approx([0.6, 0.8, 1.1, 1.3])
+
+
+def test_best_of_n_does_not_start_a_group_that_exceeds_remaining_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(bon, "LM", _FakeLM)
+    grouped_calls = []
+
+    def batch_evaluate(pairs):
+        grouped_calls.append(pairs)
+        return [(float(example), {}) for _, example in pairs]
+
+    result = optimize_anything(
+        seed_candidate="seed",
+        batch_evaluator=batch_evaluate,
+        dataset=[1, 3],
+        config=OptimizeAnythingConfig(
+            engine="best_of_n",
+            max_evals=3,
+            output_dir=str(tmp_path),
+        ),
+    )
+
+    assert grouped_calls == [[("candidate-1", 1), ("candidate-1", 3)]]
+    assert result.best_candidate == "candidate-1"
+    assert result.best_score == 2.0
+    assert result.total_evals == 2
+    assert result.metadata["n_samples"] == 1
