@@ -251,28 +251,19 @@ class EvalServer:
         Raises:
             BudgetExhausted: When the budget has been used up.
         """
-        self._eval_semaphore.acquire()
-        try:
-            self.budget.check()
-
-            try:
+        with self._eval_semaphore:
+            with self.budget.reserve() as set_score:
                 if example is not None:
                     score, info = self.eval_fn(candidate, example, **kwargs)
                 else:
                     score, info = self.eval_fn(candidate, **kwargs)
-            except Exception:
-                # check() passed above, so this record cannot itself raise.
-                self.budget.record(0.0)
-                raise
+                set_score(score)
 
-            self.budget.record(score)
             self._track(candidate, score, info)
 
             info = dict(info) if info else {}
             info["_budget"] = self.budget.status()
             return score, info
-        finally:
-            self._eval_semaphore.release()
 
     def evaluate_batch(
         self,

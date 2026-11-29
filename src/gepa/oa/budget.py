@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -48,21 +50,53 @@ class BudgetTracker:
     max_evals: int | None = None
 
     _used: int = field(default=0, init=False, repr=False)
+    _reserved: int = field(default=0, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _log: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
 
     def record(self, score: float) -> None:
         """Record one eval call. Raises BudgetExhausted if over eval limit."""
         with self._lock:
-            if self.max_evals is not None and self._used >= self.max_evals:
-                raise BudgetExhausted(f"Eval budget exhausted: {self._used}/{self.max_evals} used")
-            self._used += 1
-            self._log.append({"eval": self._used, "score": score, "time": time.time()})
+            self._check_locked()
+            self._record_locked(score)
+
+    @contextmanager
+    def reserve(self) -> Iterator[Callable[[float], None]]:
+        """Reserve a scalar eval slot and yield a setter for its completed score."""
+        score: float | None = None
+
+        def set_score(value: float) -> None:
+            nonlocal score
+            score = value
+
+        with self._lock:
+            self._check_locked()
+            self._reserved += 1
+        try:
+            yield set_score
+        except Exception:
+            score = 0.0
+            raise
+        finally:
+            with self._lock:
+                self._reserved -= 1
+                if score is not None:
+                    self._record_locked(score)
+
+    def _record_locked(self, score: float) -> None:
+        self._used += 1
+        self._log.append({"eval": self._used, "score": score, "time": time.time()})
 
     def check(self) -> None:
-        """Raise BudgetExhausted if the eval budget is used up."""
-        if self.max_evals is not None and self._used >= self.max_evals:
-            raise BudgetExhausted(f"Eval budget exhausted: {self._used}/{self.max_evals} used")
+        """Raise BudgetExhausted if all eval slots are used or reserved."""
+        with self._lock:
+            self._check_locked()
+
+    def _check_locked(self) -> None:
+        allocated = self._used + self._reserved
+        if self.max_evals is not None and allocated >= self.max_evals:
+            description = "used or reserved" if self._reserved else "used"
+            raise BudgetExhausted(f"Eval budget exhausted: {allocated}/{self.max_evals} {description}")
 
     @property
     def used(self) -> int:
@@ -70,18 +104,24 @@ class BudgetTracker:
 
     @property
     def remaining(self) -> int | None:
-        if self.max_evals is None:
-            return None
-        return max(0, self.max_evals - self._used)
+        """Capacity available for new calls, excluding pending reservations."""
+        with self._lock:
+            return self._remaining_locked()
+
+    def _remaining_locked(self) -> int | None:
+        limit = self.max_evals
+        return None if limit is None else max(0, limit - self._used - self._reserved)
 
     @property
     def exhausted(self) -> bool:
-        return self.max_evals is not None and self._used >= self.max_evals
+        return self.remaining == 0
 
     def status(self) -> dict[str, Any]:
-        result: dict[str, Any] = {"exhausted": self.exhausted}
-        if self.max_evals is not None:
-            result["max_evals"] = self.max_evals
-            result["used"] = self._used
-            result["remaining_evals"] = self.remaining
-        return result
+        with self._lock:
+            remaining = self._remaining_locked()
+            result: dict[str, Any] = {"exhausted": remaining == 0}
+            if remaining is not None:
+                result["max_evals"] = self.max_evals
+                result["used"] = self._used
+                result["remaining_evals"] = remaining
+            return result
