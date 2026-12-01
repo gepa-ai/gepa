@@ -32,7 +32,7 @@ from gepa.core.callbacks import (
     ValsetEvaluatedEvent,
     notify_callbacks,
 )
-from gepa.core.data_loader import DataId, DataLoader, ensure_loader
+from gepa.core.data_loader import DataId, DataLoader, ListDataLoader, ensure_loader
 from gepa.core.state import (
     SEED_ITERATION_ID,
     TRAINSET_CACHE_SPLIT,
@@ -827,6 +827,23 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
             frontier_type=self.frontier_type,
             evaluation_cache=self._initial_evaluation_cache,
         )
+        previous_valset = state.valset_checkpoint
+        if previous_valset is not None:
+            size, digest = previous_valset
+            if type(valset) is not ListDataLoader or len(valset) < size or valset.checkpoint_digest(size) != digest:
+                raise ValueError(
+                    "Validation dataset contents or order changed since this GEPA checkpoint was saved. "
+                    "Keep the original validation examples in their original positions, or use a different run_dir."
+                )
+        if (
+            self.run_dir is not None
+            and type(valset) is ListDataLoader
+            and (not resumed or (previous_valset is not None and len(valset) > previous_valset[0]))
+        ):
+            digest = valset.checkpoint_digest(len(valset))
+            if digest is not None:
+                state.valset_checkpoint = (len(valset), digest)
+
         # Fresh runs: record the seed valset eval in the cache. On resume the seed scores already
         # live in state; writing the re-computed seed eval would desynchronize cache from
         # prog_candidate_val_subscores.

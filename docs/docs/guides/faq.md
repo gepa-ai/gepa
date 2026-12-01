@@ -256,6 +256,11 @@ On resume:
 - A different `seed_candidate` is full-valset-evaluated and added as a child of the saved seed (like an accepted proposal).
 - The same `seed_candidate` does no extra seed eval.
 
+Keep existing validation examples in their original positions when resuming. Checkpoints for the
+default list-backed loader with JSON examples record a digest and reject replacement, removal, or
+reordering of the recorded examples. Appending examples remains supported. For legacy checkpoints,
+custom loaders, or non-JSON examples, preserve the example IDs and their associated contents.
+
 
 ### My smaller model produces malformed outputs frequently — can GEPA fix this?
 
