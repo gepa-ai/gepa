@@ -635,18 +635,20 @@ See the [LiteLLM Bedrock docs](https://docs.litellm.ai/docs/providers/bedrock) f
     GEPA is a **zero-dependency** package — LiteLLM is only the default. If you want to use any other model provider, SDK, or calling convention, pass a **callable** as `reflection_lm` instead of a string:
 
     ```python
+    from gepa.optimize_anything import EngineConfig, GEPAConfig, ReflectionConfig
+
     def my_reflection_lm(messages, **kwargs):
         # Call any model service: your own API, vLLM, Ollama, a custom SDK, etc.
         response = my_client.chat(messages=messages)
         return response.text
 
-    result = optimize_anything(
-        ...,
-        config=GEPAConfig(reflection_lm=my_reflection_lm),
+    config = GEPAConfig(
+        engine=EngineConfig(max_metric_calls=200),
+        reflection=ReflectionConfig(reflection_lm=my_reflection_lm),
     )
     ```
 
-    This works with any Python library or model service — GEPA just needs a function that takes messages and returns text.
+    Pass `config` to `optimize_anything()` with your evaluator. GEPA calls the function with messages and expects text in return.
 
 ---
 
