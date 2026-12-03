@@ -162,9 +162,9 @@ class RAGPipeline:
             ranking_str = response.strip()
             rankings = [int(x.strip()) - 1 for x in ranking_str.split(",") if x.strip().isdigit()]
 
-            # Reorder documents based on ranking
-            if len(rankings) == len(documents):
-                return [documents[i] for i in rankings if 0 <= i < len(documents)]
+            # A reranking must include every retrieved position exactly once.
+            if sorted(rankings) == list(range(len(documents))):
+                return [documents[i] for i in rankings]
         except Exception:
             pass
 
