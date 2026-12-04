@@ -137,3 +137,36 @@ def test_incremental_eval_policy_handles_dynamic_valset(tmp_path):
     non_seed_batch_sizes = {len(scores) for scores in result.val_subscores[1:]}
     assert non_seed_batch_sizes
     assert max(non_seed_batch_sizes) <= 2
+
+
+def test_partial_validation_progress_does_not_claim_full_evaluation(capsys):
+    class PartialSeedPolicy(RoundRobinSampleEvaluationPolicy):
+        def get_seed_eval_batch(self, loader):
+            return list(loader.all_ids())[:1]
+
+    validation = AutoExpandingListLoader(
+        [{"id": index, "difficulty": 4, "split": "val"} for index in range(4)],
+        [],
+    )
+    result = gepa.optimize(
+        seed_candidate={"system_prompt": "weight=0"},
+        trainset=[{"id": 0, "difficulty": 3, "split": "train"}],
+        valset=validation,
+        adapter=DummyAdapter(validation),
+        reflection_lm=None,
+        reflection_minibatch_size=1,
+        max_metric_calls=10,
+        stop_callbacks=lambda state: len(state.program_candidates) >= 2,
+        val_evaluation_policy=PartialSeedPolicy(batch_size=2),
+    )
+
+    assert [set(scores) for scores in result.val_subscores] == [{0}, {1, 2}]
+    messages = capsys.readouterr().out.splitlines()
+    seed_message = next(message for message in messages if "Base program" in message)
+    accepted_message = next(message for message in messages if "Accepted candidate" in message)
+    assert "Base program valset score:" in seed_message
+    assert seed_message.endswith("over 1 / 4 examples")
+    assert "running full eval" not in accepted_message
+    assert any(
+        "Valset score for new program:" in message and message.endswith("(coverage 2 / 4)") for message in messages
+    )
