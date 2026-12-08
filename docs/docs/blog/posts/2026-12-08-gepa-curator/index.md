@@ -1,8 +1,28 @@
 ---
 date:
-  created: 2026-11-04
+  created: 2026-12-08
+authors:
+  - zack
+  - nicholas
+  - minjae
+  - lakshya
+  - luca
+  - wonjun
+  - matei
+  - mahoney
+  - kurt
+  - sehoon
+  - amir
+equal_contribution:
+  - "Zack Yu"
+  - "Nicholas Lee"
+equal_advisory:
+  - "Sehoon Kim"
+  - "Amir Gholami"
 slug: gepa-curator
+readtime: 12
 title: "GEPA-Curator: Curated Learning For Self Improving Agents"
+social_image: blog/2026-12-08-gepa-curator/images/curator-overview.png
 description: GEPA-Curator is an agentic Curator that sits on top of reflective prompt optimizers and decides which agent experiences should shape the prompt, filtering out noisy tasks and retrieving trusted past successes for the Reflector.
 citation_authors:
   - "Zack Yu"
@@ -20,10 +40,6 @@ citation_authors:
 
 # GEPA-Curator: Curated Learning For Self Improving Agents
 
-[Zack Yu](https://zack041.github.io/)\*, [Nicholas Lee](https://nicholaslee.me/)\*, [Minjae Lee](https://www.linkedin.com/in/mjleeofficial/), [Lakshya A Agrawal](https://x.com/LakshyAAAgrawal), [Luca Manolache](https://www.linkedin.com/in/luca-manolache-53569b220), [Wonjun Kang](https://www.linkedin.com/in/wonjun-kang-43b181342/), [Matei Zaharia](https://people.eecs.berkeley.edu/~matei/), [Michael W. Mahoney](https://www.stat.berkeley.edu/~mmahoney/), [Kurt Keutzer](https://people.eecs.berkeley.edu/~keutzer/), [Sehoon Kim](https://sehoonkim.org/)\*\*, [Amir Gholami](https://amirgholami.org/#about)\*\*
-
-\* Equal Contribution \*\* Equal Advising
-
 **TL;DR.** Reflective prompt optimizers like GEPA improve agents by reading failed rollouts and revising the prompt. But in agentic settings, a failure is not always the prompt's fault: the harness may be missing a tool, the website may be broken, the task may be underspecified, or the LLM judge may simply be flaky. When the Reflector treats these failures as lessons, it writes rules that fix nothing and can break tasks that used to work.
 
 We introduce **GEPA-Curator**, an agentic Curator that runs as a harness on top of an existing prompt optimizer and decides *which experiences should shape the prompt*. It does two things:
@@ -32,11 +48,11 @@ We introduce **GEPA-Curator**, an agentic Curator that runs as a harness on top 
 
 - **prior success retrieval**: hand the Reflector a trusted past success of the same task.
 
-When GEPA-Curator is applied upon GEPA, it is capable of the following:
+Applied on top of GEPA, GEPA-Curator:
 
-- Improving upon [GEPA on multiple WebArena websites, with both Gemini 3.1 Pro and Claude Opus 5 as optimizer](#webarena), achieving up to **1.78×** GEPA's optimization gain over the seed prompt.
+- Improves upon [GEPA on multiple WebArena websites, with both Gemini 3.1 Pro and Claude Opus 5 as optimizer](#webarena), achieving up to **1.78×** GEPA's optimization gain over the seed prompt.
 
-- Improving upon [GEPA and ACE on ALFWorld, AppWorld, and τ-bench](#agentic-benchmarks), with gains of up to **20.7 points over GEPA** and **21.2 points over ACE**.
+- Improves upon [GEPA and ACE on ALFWorld, AppWorld, and τ-bench](#agentic-benchmarks), with gains of up to **20.7 points over GEPA** and **21.2 points over ACE**.
 
 - [Costs only 1.31× GEPA, and is 4.42× cheaper than ACE](#cost) while reaching higher accuracy.
 
@@ -58,7 +74,7 @@ When GEPA-Curator is applied upon GEPA, it is capable of the following:
 
 ## When Failure Isn't the Prompt's Fault
 
-Reflective prompt optimization is one of the most practical forms of self-improvement we have today: an agent acts in an environment, a Reflector reads the resulting trajectory, and the prompt gets revised for the next round. The whole loop rests on one assumption, that the **experience from past tasks contains signals that generalizes to future tasks.**
+Reflective prompt optimization is one of the most practical forms of self-improvement we have today: an agent acts in an environment, a Reflector reads the resulting trajectory, and the prompt gets revised for the next round. The whole loop rests on one assumption, that the **experience from past tasks contains signals that generalize to future tasks.**
 
 A zero score tells the Reflector that the rollout failed. It still has to decide what, if anything, a change to the prompt would fix.
 
@@ -71,7 +87,7 @@ Consider an agent buying an item on a shopping site. If it fails because it skip
 
 ### Isn't validation gating enough?
 
-GEPA already guards against bad mutations, it re-evaluates a mutated prompt on the minibatch and only accepts it if the score doesn't drop, and other optimizers use held-out validation sets for the same purpose. But gating has two blind spots:
+GEPA already guards against bad mutations: it re-evaluates a mutated prompt on the minibatch and only accepts it if the score doesn't drop, and other optimizers use held-out validation sets for the same purpose. But gating has two blind spots:
 
 1. **Aggregate scores are noisy.** Stochastic execution and flaky judges mean bad mutations can slip through and good ones can be rejected.
 
@@ -88,7 +104,7 @@ To see how much this matters, we split GoBrowse GitLab tasks into four groups: *
   <figcaption>GitLab validation over 20 iterations. The blue line in each panel tracks the Optimizable tasks. The dashed line tracks the group mixed into training.</figcaption>
 </figure>
 
-With Easy tasks in the mix, GEPA solves 15 of the 16 Optimizable tasks after 20 iterations. With Impossible and Flaky tasks, it only peaks at 12 and 11, respectively.  The lesson is that **what goes into the training batch matters**: the same optimizer learns much less, even on the tasks we know a prompt edit can fix, when the mix includes tasks that can't teach it anything.
+With Easy tasks in the mix, GEPA solves 15 of the 16 Optimizable tasks after 20 iterations. With Impossible and Flaky tasks, it only peaks at 12 and 11, respectively. The lesson is that **what goes into the training batch matters**: the same optimizer learns much less, even on the tasks we know a prompt edit can fix, when the mix includes tasks that can't teach it anything.
 
 ## GEPA-Curator
 
@@ -96,7 +112,7 @@ GEPA-Curator treats the prompt optimizer as a black box: it takes a prompt and a
 
 <figure markdown="span">
   ![Task curation and prior success retrieval using per-task histories.](images/curator-overview.png){ style="width: 100%;" }
-  <figcaption>An example of the Curator choosing tasks from per-task history. It selects Task 1, since a single success is weak evidence of mastery. It also selects Task 2 as its mix of successes and failures shows it&#x27;s solvable but not yet reliable. It defers Task 3 after repeated failures on the same webpage.</figcaption>
+  <figcaption>An example of the Curator choosing tasks from per-task history. It selects Task 1, since a single success is weak evidence of mastery. It also selects Task 2 as its mix of successes and failures shows it's solvable but not yet reliable. It defers Task 3 after repeated failures on the same webpage.</figcaption>
 </figure>
 
 ### Task Curation: choosing what to learn from
@@ -109,7 +125,7 @@ Instead of shuffling through the dataset, the Curator decides for each task whet
 
 - **Flaky or uninformative:** near-identical behavior keeps getting different outcomes, regardless of prompt changes.
 
-- **Infrastructure failure:** An infrastructural failure caused by error in evaluator, environment, network service etc.
+- **Infrastructure failure:** an error in the evaluator, the environment, or a network service.
 
 The default under uncertainty is to **run**, not skip: a rollout has information value for testing suspected flakiness or a possible regression. Skipped tasks also get reconsidered, therefore previously mastered tasks can be checked for regression, previously difficult tasks can be re-evaluated, and flaky tasks can also be reconsidered to avoid mistakes. Older task histories are compressed into a compact summary to improve cost efficiency.
 
@@ -203,7 +219,7 @@ Each component alone improves upon GEPA by about 2 points, but together they add
 
 ### Success/failure counts alone aren't enough
 
-Could a simple rule-based curriculum do the same job? We compare against a numerical curriculum that tracks each task's failure streak and drops tasks that fail too often,  using a subset of GitLab with 168 tasks.
+Could a simple rule-based curriculum do the same job? We compare against a numerical curriculum that tracks each task's failure streak and drops tasks that fail too often, using a subset of GitLab with 168 tasks.
 
 | Method | Success (%) |
 |---|---|
@@ -212,7 +228,7 @@ Could a simple rule-based curriculum do the same job? We compare against a numer
 | Task curation only | 67.4 |
 | **GEPA-Curator** | **70.2** |
 
-The numerical curriculum actually *underperforms* GEPA.  A win/loss record alone can’t tell flaky tasks (no prompt can fix them) from fixable ones: both show a mix of successes and failures. Telling them apart requires reading the trajectories, which is exactly what an agentic Curator can do.
+The numerical curriculum actually *underperforms* GEPA. A win/loss record alone can’t tell flaky tasks (no prompt can fix them) from fixable ones: both show a mix of successes and failures. Telling them apart requires reading the trajectories, which is exactly what an agentic Curator can do.
 
 ### What does the Curator actually skip?
 
@@ -228,7 +244,7 @@ The Curator also adjusts *how often* it revisits tasks rather than retiring them
 
 ## What Does It Cost? {#cost}
 
-GEPA-Curator improves upon GEPA with a small increase in optimization cost, and significantly lesser cost than ACE. Since our experiments use a relatively inexpensive actor model, we expect the relative overhead of curation to decrease further when optimizing larger models.
+GEPA-Curator improves upon GEPA with a small increase in optimization cost, and significantly less cost than ACE.
 
 Its cost, including rollouts, reflection, and curation, compares as follows:
 
@@ -273,6 +289,6 @@ Curation isn't tied to prompts. [Meta-Harness](https://openreview.net/forum?id=t
 | Math-RAG | Overall reward | 45.69 | **47.26** |
 | Text classification | Overall accuracy | 48.06 | **51.04** |
 
-**Test scores (%), averaged over three samples per task.**
+*Test scores (%), averaged over three samples per task.*
 
 [Paper on arXiv](https://arxiv.org/abs/2610.37651v1) · [GEPA-Curator implementation](https://github.com/gepa-ai/gepa/pull/560)
