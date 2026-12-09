@@ -169,11 +169,11 @@ We evaluate on four GoBrowse websites in WebArena (GitLab, Shopping, Shopping Ad
 | Optimizer model | Method | GitLab | Shopping | Shopping Admin | Reddit | Overall |
 |---|---|---:|---:|---:|---:|---:|
 | Gemini 3.1 Pro | Seed | 78.2 | 73.5 | 65.2 | 72.6 | 72.4 |
-| Gemini 3.1 Pro | GEPA | 82.1 | 83.8 | 71.5 | 77.6 | 78.7 |
-| Gemini 3.1 Pro | **GEPA-Curator** | **84.6** | **85.8** | **73.1** | **85.0** | **82.1** |
+| | GEPA | 82.1 | 83.8 | 71.5 | 77.6 | 78.7 |
+| | **GEPA-Curator** | **84.6** | **85.8** | **73.1** | **85.0** | **82.1** |
 | Claude Opus 5 | Seed | 79.6 | 73.9 | 67.7 | 71.3 | 73.1 |
-| Claude Opus 5 | GEPA | 82.5 | 80.5 | 72.9 | 81.9 | 79.5 |
-| Claude Opus 5 | **GEPA-Curator** | **83.1** | **86.5** | **80.3** | **88.2** | **84.5** |
+| | GEPA | 82.5 | 80.5 | 72.9 | 81.9 | 79.5 |
+| | **GEPA-Curator** | **83.1** | **86.5** | **80.3** | **88.2** | **84.5** |
 
 *GoBrowse held-out success rates (%). The largest site-level gain over GEPA is on Reddit with Gemini (77.6 to 85.0) and on Shopping Admin with Claude (72.9 to 80.3).*
 
@@ -189,11 +189,11 @@ To check that curation isn't only useful on noisy web tasks, we also evaluate on
 |---|---|---:|---:|---:|---:|---:|
 | – | Seed | 66.9 | 8.9 | 5.6 | 52.0 | 33.4 |
 | Gemini 3.1 Pro | GEPA | 82.4 | 38.0 | 27.8 | 75.4 | 55.9 |
-| Gemini 3.1 Pro | ACE | 90.1 | 55.7 | 34.5 | 80.6 | 65.2 |
-| Gemini 3.1 Pro | **GEPA-Curator** | **91.8** | **58.7** | **46.2** | **84.0** | **70.2** |
+| | ACE | 90.1 | 55.7 | 34.5 | 80.6 | 65.2 |
+| | **GEPA-Curator** | **91.8** | **58.7** | **46.2** | **84.0** | **70.2** |
 | Claude Opus 5 | GEPA | 95.8 | 52.9 | 32.5 | **82.9** | 66.0 |
-| Claude Opus 5 | ACE | 89.7 | 61.2 | 33.4 | 61.7 | 61.5 |
-| Claude Opus 5 | **GEPA-Curator** | **98.4** | **68.8** | **46.4** | **82.9** | **74.1** |
+| | ACE | 89.7 | 61.2 | 33.4 | 61.7 | 61.5 |
+| | **GEPA-Curator** | **98.4** | **68.8** | **46.4** | **82.9** | **74.1** |
 
 *Held-out success rates (%). The average gives equal weight to the four test settings, counting AppWorld Test-N and Test-C separately.*
 
@@ -213,7 +213,7 @@ We ablate each component on the GitLab subset (520 train / 200 eval tasks), keep
 | GEPA | 82.8 |
 | Task curation only | 84.2 |
 | Prior success retrieval only | 84.7 |
-| **GEPA-Curator (full)** | **88.6** |
+| **GEPA-Curator** | **88.6** |
 
 Each component alone improves upon GEPA by about 2 points, but together they add nearly 6 points—about 61% more than GEPA’s improvement over the seed prompt. This fits the intuition: **task curation decides which failures the Reflector sees, and success retrieval improves how it reasons about them.**
 
@@ -262,18 +262,18 @@ Its cost, including rollouts, reflection, and curation, compares as follows:
 
 The comparison above matches the number of rollouts, so GEPA-Curator ends up spending more than GEPA. To check that its gains are not simply the result of a larger budget, we also run a **cost-matched** comparison, where both methods get the same total spend across actor rollouts, reflection, and curation.
 
-We stop GEPA-Curator before its cumulative cost exceeds GEPA's, and report the validated checkpoint with the highest validation score at that point. All runs use Gemini 3.1 Pro as the optimizer model, and GEPA-Curator runs with the efficiency optimization enabled. On τ-bench, GEPA-Curator validates every 12 iterations, so that a validated checkpoint exists before the run hits GEPA's budget.
+We stop GEPA-Curator before its cumulative cost exceeds GEPA's, and report the validated checkpoint with the highest validation score at that point. All runs use Gemini 3.1 Pro as the optimizer model. On τ-bench, GEPA-Curator validates every 12 iterations, so that a validated checkpoint exists before the run hits GEPA's budget.
 
-| Benchmark | <span style="white-space: nowrap">GEPA score (%)</span> | <span style="white-space: nowrap">GEPA-Curator score (%)</span> | <span style="white-space: nowrap">GEPA cost (&#36;)</span> | <span style="white-space: nowrap">GEPA-Curator cost (&#36;)</span> |
-|---|---:|---:|---:|---:|
-| WebArena: GitLab | 82.1 | **87.3** | 144.01 | **141.23** |
-| WebArena: Shopping | 83.8 | **86.0** | 156.10 | **155.22** |
-| WebArena: Shopping Admin | **71.5** | 70.7 | 152.05 | **150.38** |
-| WebArena: Reddit | 77.6 | **85.8** | 141.89 | **141.01** |
-| ALFWorld | 82.4 | **94.3** | 55.66 | **54.96** |
-| AppWorld Test-N | 38.0 | **65.5** | 61.78 | **60.14** |
-| AppWorld Test-C | 27.8 | **51.8** | 61.78 | **60.14** |
-| τ-bench | 75.4 | **77.7** | 15.21 | **15.00** |
+| Benchmark | <span style="white-space: nowrap">GEPA score (%)</span> | <span style="white-space: nowrap">GEPA-Curator score (%)</span> | <span style="white-space: nowrap">Cost (&#36;)</span> |
+|---|---:|---:|---:|
+| GitLab | 82.1 | **87.3** | 144.01 |
+| Shopping | 83.8 | **86.0** | 156.10 |
+| Shopping Admin | **71.5** | 70.7 | 152.05 |
+| Reddit | 77.6 | **85.8** | 141.89 |
+| ALFWorld | 82.4 | **94.3** | 55.66 |
+| AppWorld Test-N | 38.0 | **65.5** | 61.78 |
+| AppWorld Test-C | 27.8 | **51.8** | 61.78 |
+| τ-bench | 75.4 | **77.7** | 15.21 |
 
 *Held-out test success rates (%) and total optimization cost under a matched budget. AppWorld cost is shared across its two test splits.*
 
@@ -291,4 +291,4 @@ Curation isn't tied to prompts. [Meta-Harness](https://openreview.net/forum?id=t
 
 *Test scores (%), averaged over three samples per task.*
 
-[Paper on arXiv](https://arxiv.org/abs/2610.37651v1) · [GEPA-Curator implementation](https://github.com/gepa-ai/gepa/pull/560)
+[Paper on arXiv](https://arxiv.org/abs/2610.37651v2) · [GEPA-Curator implementation](https://github.com/gepa-ai/gepa/pull/560)
