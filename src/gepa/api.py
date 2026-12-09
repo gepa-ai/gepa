@@ -111,6 +111,7 @@ def optimize(
     # Added after the positional parameters so existing positional calls keep their meaning.
     write_agent_state: bool = False,
     reflective_dataset_enricher: ReflectiveDatasetEnricher[Trajectory, RolloutOutput] | None = None,
+    max_reflection_tokens: int | None = None,
 ) -> GEPAResult[RolloutOutput, DataId]:
     """
     GEPA is an evolutionary optimizer that evolves (multiple) text components of a complex system to optimize them towards a given metric.
@@ -180,6 +181,7 @@ def optimize(
 
     # Budget and Stop Condition
     - max_metric_calls: Optional maximum number of metric calls to perform. If not provided, stop_callbacks must be provided.
+    - max_reflection_tokens: Optional budget on the reflection LM's cumulative token usage (input + output tokens). Optimization stops once the budget is reached. Token counts come from the provider for `gepa.lm.LM`; for plain callables they are estimated from string lengths (~4 characters per token). Can be combined with `max_metric_calls` and `max_reflection_cost`; optimization stops when the first budget is reached. Keyword-only.
     - stop_callbacks: Optional stopper(s) that return True when optimization should stop. Can be a single StopperProtocol or a list or tuple of StopperProtocol instances. Examples: FileStopper, TimeoutStopCondition, SignalStopper, NoImprovementStopper, or custom stopping logic. If not provided, max_metric_calls must be provided.
 
     # Logging and Callbacks
@@ -311,9 +313,22 @@ def optimize(
                 MaxReflectionCostStopper(max_reflection_cost, reflection_lm=reflection_lm_callable)
             )
 
+    if max_reflection_tokens is not None:
+        from gepa.utils import MaxReflectionTokensStopper
+
+        token_source: object | None = reflection_strategy if reflection_strategy is not None else reflection_lm_callable
+        if not (hasattr(token_source, "total_tokens_in") and hasattr(token_source, "total_tokens_out")):
+            raise ValueError(
+                "max_reflection_tokens is set but neither reflection_strategy nor reflection_lm exposes "
+                "total_tokens_in and total_tokens_out — the token stopper would silently never fire. Pass a "
+                "reflection_lm (or a strategy that exposes these properties), or remove max_reflection_tokens."
+            )
+        stop_callbacks_list.append(MaxReflectionTokensStopper(max_reflection_tokens, reflection_lm=token_source))
+
     if not stop_callbacks_list:
         raise ValueError(
-            "The user must provide at least one of stop_callbacks, max_metric_calls, or max_reflection_cost to specify a stopping condition."
+            "The user must provide at least one of stop_callbacks, max_metric_calls, max_reflection_cost, or "
+            "max_reflection_tokens to specify a stopping condition."
         )
 
     stop_callback: StopperProtocol

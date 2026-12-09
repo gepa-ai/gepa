@@ -87,3 +87,29 @@ config = oa.GEPAConfig(
 This reads `lm.total_cost` at each iteration. For plain callables (which report cost as `0.0`), the stopper never triggers — it only stops on costs the LM actually reports.
 
 `max_reflection_cost` can be combined with `max_metric_calls` — optimization stops when either budget is reached first.
+
+## Stopping on token budget
+
+Use `max_reflection_tokens` to stop optimization when the reflection LM's cumulative token usage (input + output tokens) reaches a budget:
+
+```python
+result = gepa.optimize(
+    ...,
+    reflection_lm="openai/gpt-4.1",
+    max_reflection_tokens=2_000_000,  # stop after 2M reflection tokens
+)
+```
+
+Or in `optimize_anything`:
+
+```python
+config = oa.GEPAConfig(
+    engine=oa.EngineConfig(
+        max_reflection_tokens=2_000_000,
+    ),
+)
+```
+
+This reads `lm.total_tokens_in + lm.total_tokens_out` at each iteration. Unlike the cost budget, it also works for plain callables: their token counts are estimated from string lengths (~4 characters per token), so treat the budget as approximate there.
+
+Like the other budgets, `max_reflection_tokens` can be combined with `max_metric_calls` and `max_reflection_cost`; optimization stops when the first budget is reached.

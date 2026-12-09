@@ -190,6 +190,26 @@ class MaxReflectionCostStopper(StopperProtocol):
         return cost >= self.max_reflection_cost_usd
 
 
+class MaxReflectionTokensStopper(StopperProtocol):
+    """Stop once the reflection LM's cumulative token usage reaches a budget.
+
+    Counts ``lm.total_tokens_in + lm.total_tokens_out`` from the
+    :class:`~gepa.lm.LM` instance passed at construction time.  Unlike
+    :class:`MaxReflectionCostStopper`, this also works for custom callables
+    wrapped in ``TrackingLM``, whose token counts are estimated from string
+    lengths (~4 characters per token).
+    """
+
+    def __init__(self, max_reflection_tokens: int, reflection_lm: object | None = None):
+        self.max_reflection_tokens = max_reflection_tokens
+        self._reflection_lm = reflection_lm
+
+    def __call__(self, gepa_state: GEPAState) -> bool:
+        tokens_in = getattr(self._reflection_lm, "total_tokens_in", 0) or 0
+        tokens_out = getattr(self._reflection_lm, "total_tokens_out", 0) or 0
+        return tokens_in + tokens_out >= self.max_reflection_tokens
+
+
 class MaxCandidateProposalsStopper(StopperProtocol):
     """
     Stop callback that stops after a maximum number of candidate proposals.
