@@ -291,4 +291,4 @@ Curation isn't tied to prompts. [Meta-Harness](https://openreview.net/forum?id=t
 
 *Test scores (%), averaged over three samples per task.*
 
-[Paper on arXiv](https://arxiv.org/abs/2610.37651v2) · [GEPA-Curator implementation](https://github.com/gepa-ai/gepa/pull/560)
+[Paper on arXiv](https://arxiv.org/abs/2610.37651) · [GEPA-Curator implementation](https://github.com/gepa-ai/gepa/pull/560)
