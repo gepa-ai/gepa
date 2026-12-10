@@ -214,3 +214,43 @@ authors:
     description: IBM Research
     avatar: https://github.com/udibarzi.png
     url: https://github.com/udibarzi
+  zack:
+    name: Zack Yu
+    description: Undergraduate Researcher, UC Berkeley
+    avatar: https://github.com/zack041.png
+    url: https://zack041.github.io/
+  nicholas:
+    name: Nicholas Lee
+    description: PhD Student, UC Berkeley
+    avatar: https://nicholaslee.me/nicholas-lee.png
+    url: https://nicholaslee.me/
+  minjae:
+    name: Minjae Lee
+    description: Researcher
+    avatar: https://github.com/gepa-ai.png
+    url: https://www.linkedin.com/in/mjleeofficial/
+  luca:
+    name: Luca Manolache
+    description: Researcher
+    avatar: https://github.com/gepa-ai.png
+    url: https://www.linkedin.com/in/luca-manolache-53569b220
+  wonjun:
+    name: Wonjun Kang
+    description: Researcher
+    avatar: https://github.com/gepa-ai.png
+    url: https://www.linkedin.com/in/wonjun-kang-43b181342/
+  mahoney:
+    name: Michael W. Mahoney
+    description: Professor, UC Berkeley Statistics
+    avatar: https://www.stat.berkeley.edu/~mmahoney/MWM_6150.jpeg
+    url: https://www.stat.berkeley.edu/~mmahoney/
+  sehoon:
+    name: Sehoon Kim
+    description: Assistant Professor, KAIST AI
+    avatar: https://github.com/kssteven418.png
+    url: https://sehoonkim.org/
+  amir:
+    name: Amir Gholami
+    description: Research Scientist, UC Berkeley
+    avatar: https://github.com/amirgholami.png
+    url: https://amirgholami.org/#about
