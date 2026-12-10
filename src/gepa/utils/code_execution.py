@@ -43,6 +43,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from enum import Enum
@@ -132,6 +133,32 @@ def _compute_code_hash(code: str) -> str:
     return hashlib.sha256(normalized.encode()).hexdigest()
 
 
+def _format_exception(exc: BaseException) -> str:
+    """Format an exception with its type name so empty-message exceptions remain diagnostic."""
+    exc_type = type(exc).__name__
+    message = str(exc)
+    return f"{exc_type}: {message}" if message else exc_type
+
+
+def _resolve_entry_point(context: dict[str, Any], entry_point: str) -> tuple[Callable[..., Any] | None, str]:
+    """Validate and look up ``entry_point`` in an execution context."""
+    if entry_point not in context:
+        return None, f"Entry point {entry_point!r} was not found after executing code"
+    target = context[entry_point]
+    if not callable(target):
+        return None, f"Entry point {entry_point!r} is not callable (got {type(target).__name__})"
+    return target, ""
+
+
+def _get_serializer() -> Any:
+    """Return the configured serialization module (cloudpickle or pickle)."""
+    if _USE_CLOUDPICKLE:
+        import cloudpickle
+
+        return cloudpickle
+    return pickle
+
+
 def execute_code(
     code: str,
     timeout: float = 30.0,
@@ -158,7 +185,8 @@ def execute_code(
             These are accessible to the code being executed.
         entry_point: Optional function name to call after executing the code.
             If provided, the function will be called and its return value
-            stored in variables["__return__"].
+            stored in variables["__return__"]. If the entry point is missing
+            or not callable, execution fails with a diagnostic error.
         entry_point_args: Positional arguments to pass to entry_point function
         entry_point_kwargs: Keyword arguments to pass to entry_point function
         capture_variables: List of variable names to extract from the execution
@@ -316,10 +344,15 @@ def _execute_in_process(
             exec(code, context)
 
             # Call entry point if specified
-            if entry_point and entry_point in context:
-                kwargs = entry_point_kwargs or {}
-                result = context[entry_point](*entry_point_args, **kwargs)
-                context["__return__"] = result
+            if entry_point is not None:
+                entry_fn, entry_error = _resolve_entry_point(context, entry_point)
+                if entry_fn is None:
+                    error = entry_error
+                    success = False
+                else:
+                    kwargs = entry_point_kwargs or {}
+                    result = entry_fn(*entry_point_args, **kwargs)
+                    context["__return__"] = result
 
     except TimeLimitError:
         error = f"TimeLimitError: Code execution exceeded {timeout} seconds."
@@ -328,7 +361,7 @@ def _execute_in_process(
         if kill_child_processes:
             _kill_child_processes(current_pid)
     except Exception as e:
-        error = str(e)
+        error = _format_exception(e)
         tb = traceback.format_exc()
         success = False
     finally:
@@ -356,9 +389,7 @@ def _execute_in_process(
     else:
         # Capture all variables except Python dunder variables (e.g., __name__, __builtins__)
         # Note: User-defined private variables (single _) are preserved for backwards compatibility
-        variables = {
-            k: v for k, v in context.items() if not k.startswith("__")
-        }
+        variables = {k: v for k, v in context.items() if not k.startswith("__")}
 
     # Always include __return__ if it exists
     if "__return__" in context:
@@ -391,48 +422,48 @@ def _execute_subprocess(
     start_time = time.time()
     code_hash = _compute_code_hash(code)
 
-    # Create temp files for communication
-    with tempfile.NamedTemporaryFile(mode="wb", suffix=".pkl", delete=False) as args_file:
-        args_path = args_file.name
-        if _USE_CLOUDPICKLE:
-            import cloudpickle
-            cloudpickle.dump(
-                {
-                    "code": code,  # Pass code through pickle to avoid escaping issues
-                    "global_vars": global_vars or {},
-                    "entry_point": entry_point,
-                    "entry_point_args": entry_point_args,
-                    "entry_point_kwargs": entry_point_kwargs or {},
-                    "capture_variables": capture_variables,
-                    "seed": seed,
-                },
-                args_file,
-            )
-        else:
-            pickle.dump(
-                {
-                    "code": code,
-                    "global_vars": global_vars or {},
-                    "entry_point": entry_point,
-                    "entry_point_args": entry_point_args,
-                    "entry_point_kwargs": entry_point_kwargs or {},
-                    "capture_variables": capture_variables,
-                    "seed": seed,
-                },
-                args_file,
+    with tempfile.TemporaryDirectory(prefix="gepa_exec_", ignore_cleanup_errors=True) as temp_dir:
+        args_path = os.path.join(temp_dir, "args.pkl")
+        results_path = os.path.join(temp_dir, "results.pkl")
+        script_path = os.path.join(temp_dir, "wrapper.py")
+
+        payload = {
+            "code": code,  # Pass code through pickle to avoid escaping issues
+            "global_vars": global_vars or {},
+            "entry_point": entry_point,
+            "entry_point_args": entry_point_args,
+            "entry_point_kwargs": entry_point_kwargs or {},
+            "capture_variables": capture_variables,
+            "seed": seed,
+        }
+
+        try:
+            serializer = _get_serializer()
+            serialized_args = serializer.dumps(payload)
+            with open(args_path, "wb") as args_file:
+                args_file.write(serialized_args)
+        except Exception as e:
+            return CodeExecutionResult(
+                success=False,
+                error=f"Failed to serialize subprocess inputs ({_format_exception(e)})",
+                traceback=traceback.format_exc(),
+                execution_time=time.time() - start_time,
+                code_hash=code_hash,
             )
 
-    results_path = args_path + ".results"
+        # Choose pickle module for subprocess
+        pickle_import = "import cloudpickle as _pickle" if _USE_CLOUDPICKLE else "import pickle as _pickle"
 
-    # Choose pickle module for subprocess
-    pickle_import = "import cloudpickle as _pickle" if _USE_CLOUDPICKLE else "import pickle as _pickle"
-
-    # Build wrapper script
-    wrapper_script = f"""
+        # Build wrapper script
+        wrapper_script = f"""
 import sys
 {pickle_import}
 import traceback
 import random
+
+def _format_exc(_exc):
+    _msg = str(_exc)
+    return f"{{type(_exc).__name__}}: {{_msg}}" if _msg else type(_exc).__name__
 
 # Load arguments
 with open({args_path!r}, 'rb') as f:
@@ -473,42 +504,70 @@ try:
     exec(_code, _context)
 
     # Call entry point if specified
-    if _entry_point and _entry_point in _context:
-        _result = _context[_entry_point](*_entry_point_args, **_entry_point_kwargs)
-        _context["__return__"] = _result
+    _entry_error = ""
+    if _entry_point is not None:
+        if _entry_point not in _context:
+            _entry_error = f"Entry point {{_entry_point!r}} was not found after executing code"
+        elif not callable(_context[_entry_point]):
+            _entry_error = (
+                f"Entry point {{_entry_point!r}} is not callable "
+                f"(got {{type(_context[_entry_point]).__name__}})"
+            )
+        else:
+            _result = _context[_entry_point](*_entry_point_args, **_entry_point_kwargs)
+            _context["__return__"] = _result
 
-    # Extract variables (exclude Python dunder variables, but keep user private vars)
-    import types
-    def _is_picklable(v):
-        return not isinstance(v, (types.ModuleType, types.FunctionType, type))
-
-    if _capture_variables:
-        _variables = {{k: _context.get(k) for k in _capture_variables if _is_picklable(_context.get(k))}}
+    if _entry_error:
+        _output = {{"success": False, "error": _entry_error}}
     else:
-        _variables = {{k: v for k, v in _context.items() if not k.startswith("__") and _is_picklable(v)}}
+        # Extract variables (exclude Python dunder variables, but keep user private vars)
+        import types
+        def _is_picklable(v):
+            return not isinstance(v, (types.ModuleType, types.FunctionType, type))
 
-    if "__return__" in _context:
-        _variables["__return__"] = _context["__return__"]
+        if _capture_variables:
+            _variables = {{k: _context.get(k) for k in _capture_variables if _is_picklable(_context.get(k))}}
+        else:
+            _variables = {{k: v for k, v in _context.items() if not k.startswith("__") and _is_picklable(v)}}
 
-    _output = {{"success": True, "variables": _variables}}
+        if "__return__" in _context:
+            _variables["__return__"] = _context["__return__"]
+
+        _output = {{"success": True, "variables": _variables}}
 
 except Exception as _e:
     _output = {{
         "success": False,
-        "error": str(_e),
+        "error": _format_exc(_e),
         "traceback": traceback.format_exc(),
     }}
 
+try:
+    _serialized_output = _pickle.dumps(_output)
+except Exception as _ser_err:
+    _serialized_output = _pickle.dumps({{
+        "success": False,
+        "error": f"Failed to serialize subprocess results ({{_format_exc(_ser_err)}})",
+        "traceback": traceback.format_exc(),
+    }})
+
 with open({results_path!r}, 'wb') as f:
-    _pickle.dump(_output, f)
+    f.write(_serialized_output)
 """
 
-    # Write wrapper script
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as script_file:
-        script_path = script_file.name
-        script_file.write(wrapper_script)
+        # Write wrapper script
+        try:
+            with open(script_path, "w", encoding="utf-8") as script_file:
+                script_file.write(wrapper_script)
+        except OSError as e:
+            return CodeExecutionResult(
+                success=False,
+                error=f"Failed to write subprocess wrapper script ({_format_exception(e)})",
+                traceback=traceback.format_exc(),
+                execution_time=time.time() - start_time,
+                code_hash=code_hash,
+            )
 
-    try:
         # Find Python executable
         python_executable = sys.executable
         venv_python = os.path.join(os.getcwd(), ".venv", "bin", "python")
@@ -516,107 +575,118 @@ with open({results_path!r}, 'wb') as f:
             python_executable = venv_python
 
         # Run subprocess
-        process = subprocess.Popen(
-            [python_executable, script_path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
-            stdout_str = stdout.decode("utf-8", errors="replace")
-            stderr_str = stderr.decode("utf-8", errors="replace")
+            process = subprocess.Popen(
+                [python_executable, script_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except (OSError, ValueError) as e:
+            return CodeExecutionResult(
+                success=False,
+                error=f"Failed to start subprocess ({_format_exception(e)})",
+                traceback=traceback.format_exc(),
+                execution_time=time.time() - start_time,
+                code_hash=code_hash,
+            )
 
-            execution_time = time.time() - start_time
+        with process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Enumerate descendants BEFORE killing and reaping the subprocess.
+                # After process.wait() the subprocess is reaped, so its PID no longer
+                # resolves to a live process (and may be recycled by the OS). Looking up
+                # children only after the wait therefore finds nothing to kill and leaks
+                # the grandchildren, or -- worse, on PID reuse -- targets an unrelated
+                # process. Capturing them first keeps kill_child_processes effective.
+                children: list = []
+                if kill_child_processes:
+                    try:
+                        import psutil  # type: ignore[import-not-found]
 
-            # Load results
-            if os.path.exists(results_path):
-                try:
-                    if _USE_CLOUDPICKLE:
-                        import cloudpickle
-                        with open(results_path, "rb") as f:
-                            output = cloudpickle.load(f)
-                    else:
-                        with open(results_path, "rb") as f:
-                            output = pickle.load(f)
-                except (EOFError, Exception) as e:
-                    return CodeExecutionResult(
-                        success=False,
-                        stdout=stdout_str,
-                        stderr=stderr_str,
-                        error=f"Failed to load results: {e}",
-                        traceback=stderr_str,
-                        execution_time=execution_time,
-                        code_hash=code_hash,
-                    )
+                        try:
+                            children = psutil.Process(process.pid).children(recursive=True)
+                        except psutil.NoSuchProcess:
+                            children = []
+                    except ImportError:
+                        children = []
+
+                process.kill()
+                process.wait()
+                execution_time = time.time() - start_time
+
+                # Kill the descendants that outlived the subprocess.
+                for child in children:
+                    try:
+                        child.kill()
+                    except Exception:
+                        # Process already gone, or we lack permission -- best effort.
+                        pass
 
                 return CodeExecutionResult(
-                    success=output.get("success", False),
-                    stdout=stdout_str,
-                    stderr=stderr_str,
-                    error=output.get("error", ""),
-                    traceback=output.get("traceback", ""),
-                    variables=output.get("variables", {}),
+                    success=False,
+                    error=f"Timeout: execution exceeded {timeout} seconds",
                     execution_time=execution_time,
                     code_hash=code_hash,
                 )
-            else:
+            except BaseException:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                raise
+
+        stdout_str = stdout.decode("utf-8", errors="replace")
+        stderr_str = stderr.decode("utf-8", errors="replace")
+        execution_time = time.time() - start_time
+
+        # Load results
+        if os.path.exists(results_path):
+            try:
+                with open(results_path, "rb") as f:
+                    output = serializer.load(f)
+            except Exception as e:
                 return CodeExecutionResult(
                     success=False,
                     stdout=stdout_str,
                     stderr=stderr_str,
-                    error="Script crashed before completing",
+                    error=f"Failed to load subprocess results ({_format_exception(e)})",
                     traceback=stderr_str,
                     execution_time=execution_time,
                     code_hash=code_hash,
                 )
 
-        except subprocess.TimeoutExpired:
-            # Enumerate descendants BEFORE killing and reaping the subprocess.
-            # After process.wait() the subprocess is reaped, so its PID no longer
-            # resolves to a live process (and may be recycled by the OS). Looking up
-            # children only after the wait therefore finds nothing to kill and leaks
-            # the grandchildren, or -- worse, on PID reuse -- targets an unrelated
-            # process. Capturing them first keeps kill_child_processes effective.
-            children: list = []
-            if kill_child_processes:
-                try:
-                    import psutil  # type: ignore[import-not-found]
-
-                    try:
-                        children = psutil.Process(process.pid).children(recursive=True)
-                    except psutil.NoSuchProcess:
-                        children = []
-                except ImportError:
-                    children = []
-
-            process.kill()
-            process.wait()
-            execution_time = time.time() - start_time
-
-            # Kill the descendants that outlived the subprocess.
-            for child in children:
-                try:
-                    child.kill()
-                except Exception:
-                    # Process already gone, or we lack permission -- best effort.
-                    pass
+            if not isinstance(output, dict):
+                return CodeExecutionResult(
+                    success=False,
+                    stdout=stdout_str,
+                    stderr=stderr_str,
+                    error=f"Failed to load subprocess results (expected dict payload, got {type(output).__name__})",
+                    traceback=stderr_str,
+                    execution_time=execution_time,
+                    code_hash=code_hash,
+                )
 
             return CodeExecutionResult(
-                success=False,
-                error=f"Timeout: execution exceeded {timeout} seconds",
+                success=bool(output.get("success", False)),
+                stdout=stdout_str,
+                stderr=stderr_str,
+                error=output.get("error", ""),
+                traceback=output.get("traceback", ""),
+                variables=output.get("variables", {}),
                 execution_time=execution_time,
                 code_hash=code_hash,
             )
-
-    finally:
-        # Cleanup temp files
-        for path in [args_path, results_path, script_path]:
-            if os.path.exists(path):
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+        else:
+            return CodeExecutionResult(
+                success=False,
+                stdout=stdout_str,
+                stderr=stderr_str,
+                error=f"Subprocess exited before writing results (exit code {process.returncode})",
+                traceback=stderr_str,
+                execution_time=execution_time,
+                code_hash=code_hash,
+            )
 
 
 def get_code_hash(code: str, length: int = 8) -> str:
