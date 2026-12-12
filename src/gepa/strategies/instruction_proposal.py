@@ -247,8 +247,9 @@ Provide the new instructions within ``` blocks."""
                 "Analyze both the text and images when suggesting improvements.\n\n" + formatted_text
             )
 
-        prompt = prompt_template.replace("<curr_param>", current_instruction)
-        prompt = prompt.replace("<side_info>", formatted_text)
+        # Match only the template, since the instruction can itself contain <side_info>.
+        values = {"<curr_param>": current_instruction, "<side_info>": formatted_text}
+        prompt = re.sub(r"<curr_param>|<side_info>", lambda match: values[match[0]], prompt_template)
 
         # When images are present, return an OpenAI-compatible multimodal
         # messages list so the reflection LM receives the images inline.
