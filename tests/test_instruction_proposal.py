@@ -14,6 +14,20 @@ from gepa.strategies.instruction_proposal import (
 class TestInstructionProposalSignature:
     """Test InstructionProposalSignature functions."""
 
+    def test_render_preserves_literal_placeholders_in_values(self):
+        instruction = r"Keep <side_info> and \1 verbatim."
+        feedback = "Explain <curr_param>."
+
+        prompt = InstructionProposalSignature.prompt_renderer(
+            {
+                "current_instruction_doc": instruction,
+                "dataset_with_feedback": [{"Feedback": feedback}],
+                "prompt_template": "<curr_param> | <side_info> | <curr_param>",
+            }
+        )
+
+        assert prompt == f"{instruction} | # Example 1\n## Feedback\n{feedback}\n\n | {instruction}"
+
     @pytest.mark.parametrize(
         "lm_output,expected_instruction",
         [
