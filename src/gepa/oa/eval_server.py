@@ -80,22 +80,52 @@ def _normalize_result(result: Any) -> tuple[float, dict[str, Any]]:
 def _normalize_eval_fn(fn: Callable[..., Any]) -> Callable[..., tuple[float, dict[str, Any]]]:
     """Wrap ``fn`` so every return normalizes to ``(score, info)``.
 
+    Evaluators can take examples by name, positionally, or through ``**kwargs``.
+    Evaluators without an example parameter can ignore them.
     Extra kwargs (e.g. ``opt_state``) are forwarded only when ``fn``'s
     signature accepts them (a matching parameter name or ``**kwargs``).
     """
+    example_mode = "positional"
+    missing_example = object()
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
         accepted: set[str] | None = set()  # unintrospectable — drop all extra kwargs
     else:
-        has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-        accepted = None if has_var_keyword else set(sig.parameters)
+        parameters = sig.parameters.values()
+        keyword_kinds = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        has_var_keyword = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters)
+        accepted = None if has_var_keyword else {p.name for p in parameters if p.kind in keyword_kinds}
+
+        positional = [
+            p
+            for p in parameters
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        second = positional[1] if len(positional) > 1 else None
+        named_example = sig.parameters.get("example")
+        if second is not None and second.name != "opt_state" and second.default is inspect.Parameter.empty:
+            # Keep supplying a required second input, even if the evaluator uses a custom name.
+            example_mode = "positional"
+        elif named_example is not None and named_example.kind in keyword_kinds:
+            example_mode = "keyword"
+        else:
+            if second is not None:
+                accepts_positional_example = second.name != "opt_state"
+            else:
+                accepts_positional_example = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in parameters)
+            if not accepts_positional_example:
+                example_mode = "keyword" if has_var_keyword else "none"
 
     @functools.wraps(fn)
-    def evaluate(*args: Any, **kwargs: Any) -> tuple[float, dict[str, Any]]:
+    def evaluate(candidate: Any, example: Any = missing_example, **kwargs: Any) -> tuple[float, dict[str, Any]]:
         if accepted is not None:
             kwargs = {k: v for k, v in kwargs.items() if k in accepted}
-        return _normalize_result(fn(*args, **kwargs))
+        if example is missing_example or example_mode == "none":
+            return _normalize_result(fn(candidate, **kwargs))
+        if example_mode == "keyword":
+            return _normalize_result(fn(candidate, example=example, **kwargs))
+        return _normalize_result(fn(candidate, example, **kwargs))
 
     return evaluate
 
