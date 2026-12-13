@@ -42,8 +42,22 @@ from gepa.strategies.proposal_selection import (
     AllImprovements,   # default: every improving proposal joins the pool
     BestImprovement,   # only the single best improvement joins
     TopKImprovements,  # the k best improvements join
+    GreedyCoverage,    # up to k proposals with complementary gains
 )
 ```
+
+Use `GreedyCoverage(k=2)` when parallel mutations often fix the same examples
+and full validation is expensive. If two proposals fix A and B while a third
+fixes only C, it selects one of the first two and the third. It only considers
+proposals that pass the acceptance criterion.
+
+The first pick maximizes net improvement, counting each training ID once
+(the best gain for repeated IDs). Subsequent picks maximize the increase
+in the sum of the best positive gains per ID relative to each proposal's
+own parent. Ties favor larger net gains, then input order. Selection stops
+when no remaining proposal adds coverage. Scores must be comparable
+across examples. The strategy uses only observed minibatch IDs and scores,
+so disjoint minibatches provide no evidence of overlap.
 
 ## Using them
 
