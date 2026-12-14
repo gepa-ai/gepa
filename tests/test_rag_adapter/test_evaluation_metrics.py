@@ -94,6 +94,24 @@ class TestRAGEvaluationMetrics:
         assert result["retrieval_recall"] == 1.0
         assert result["retrieval_mrr"] == 1.0
 
+    def test_retrieval_preserves_rank_of_identifiable_hits(self, metrics):
+        docs = [{}, {"metadata": {"doc_id": ""}}, {"metadata": {"id": "hit"}}]
+        result = metrics.evaluate_retrieval(docs, ["hit"])
+
+        assert result["retrieval_mrr"] == pytest.approx(1 / 3)
+        assert result["retrieval_precision"] == pytest.approx(1 / 3)
+        assert result["retrieval_recall"] == 1.0
+        assert result["retrieval_f1"] == pytest.approx(0.5)
+
+    def test_retrieval_keeps_zero_id_and_deduplicates_known_documents(self, metrics):
+        docs = [{"metadata": {"doc_id": 0, "id": "fallback"}}, {"metadata": {"id": 0}}, {}]
+        result = metrics.evaluate_retrieval(docs, ["0"])
+
+        assert result["retrieval_mrr"] == 1.0
+        assert result["retrieval_precision"] == 0.5
+        assert result["retrieval_recall"] == 1.0
+        assert result["retrieval_f1"] == pytest.approx(2 / 3)
+
     def test_evaluate_generation_perfect_match(self, metrics):
         """Test generation evaluation with perfect exact match."""
         generated_answer = "Machine learning is a subset of AI."

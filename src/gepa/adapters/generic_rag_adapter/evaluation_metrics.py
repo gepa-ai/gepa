@@ -27,39 +27,33 @@ class RAGEvaluationMetrics:
         if not retrieved_docs or not relevant_doc_ids:
             return {"retrieval_precision": 0.0, "retrieval_recall": 0.0, "retrieval_f1": 0.0, "retrieval_mrr": 0.0}
 
-        # Extract document IDs from retrieved docs
-        retrieved_ids = []
-        for doc in retrieved_docs:
-            doc_id = doc.get("metadata", {}).get("doc_id") or doc.get("metadata", {}).get("id")
-            if doc_id:
-                retrieved_ids.append(str(doc_id))
-
         relevant_set = set(relevant_doc_ids)
-        retrieved_set = set(retrieved_ids)
+        retrieved_set: set[str] = set()
+        unidentified = 0
+        mrr = 0.0
+        for rank, doc in enumerate(retrieved_docs, start=1):
+            metadata = doc.get("metadata") or {}
+            doc_id = metadata.get("doc_id")
+            if doc_id is None or doc_id == "":
+                doc_id = metadata.get("id")
+            if doc_id is None or doc_id == "":
+                # An unidentified result occupies a rank and cannot be deduplicated.
+                unidentified += 1
+                continue
+            retrieved_id = str(doc_id)
+            retrieved_set.add(retrieved_id)
+            if not mrr and retrieved_id in relevant_set:
+                mrr = 1.0 / rank
 
-        # Calculate precision and recall
-        if len(retrieved_set) == 0:
-            precision = 0.0
-        else:
-            precision = len(relevant_set.intersection(retrieved_set)) / len(retrieved_set)
-
-        if len(relevant_set) == 0:
-            recall = 0.0
-        else:
-            recall = len(relevant_set.intersection(retrieved_set)) / len(relevant_set)
+        hits = len(relevant_set.intersection(retrieved_set))
+        precision = hits / (len(retrieved_set) + unidentified)
+        recall = hits / len(relevant_set)
 
         # Calculate F1
         if precision + recall == 0:
             f1 = 0.0
         else:
             f1 = 2 * (precision * recall) / (precision + recall)
-
-        # Calculate Mean Reciprocal Rank (MRR)
-        mrr = 0.0
-        for i, retrieved_id in enumerate(retrieved_ids):
-            if retrieved_id in relevant_set:
-                mrr = 1.0 / (i + 1)
-                break
 
         return {"retrieval_precision": precision, "retrieval_recall": recall, "retrieval_f1": f1, "retrieval_mrr": mrr}
 

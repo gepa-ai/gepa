@@ -460,10 +460,10 @@ Rank these documents by relevance (most relevant first):
 
 ### Retrieval Quality Metrics
 
-- **Precision**: Fraction of retrieved documents that are relevant
+- **Precision**: Fraction of retrieved documents that are relevant. Repeated IDs count once. Each result without an ID counts as an unmatched retrieval.
 - **Recall**: Fraction of relevant documents that were retrieved
 - **F1 Score**: Harmonic mean of precision and recall
-- **MRR (Mean Reciprocal Rank)**: Quality of ranking for relevant documents
+- **MRR (Mean Reciprocal Rank)**: Reciprocal of the first relevant result’s one-based rank, averaged across queries. All results occupy a rank, including those without an ID.
 
 ### Generation Quality Metrics
 
