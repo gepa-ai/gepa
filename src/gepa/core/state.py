@@ -137,7 +137,8 @@ class EvaluationCache(Generic[RolloutOutput, DataId]):
         """Look up cached results for a batch. Returns (cached_results, uncached_ids)."""
         h = _candidate_hash(candidate)
         cached, uncached = {}, []
-        for eid in example_ids:
+        # Padded minibatches can repeat IDs. The cache stores one result per ID.
+        for eid in dict.fromkeys(example_ids):
             if entry := self._cache.get(self._key(h, eid, split)):
                 cached[eid] = entry
             else:
