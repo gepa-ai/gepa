@@ -966,6 +966,32 @@ class _CountingAdapter:
         return dict.fromkeys(components_to_update, f"weight={weight + 1}")
 
 
+@pytest.mark.parametrize("budget", [2, 6], ids=["seed-only", "last-iteration"])
+def test_progress_bar_closes_at_actual_evaluation_count(monkeypatch, budget):
+    bar = MagicMock()
+    closed_at = []
+
+    def record_progress():
+        closed_at.append(sum(update.args[0] for update in bar.update.call_args_list))
+
+    bar.close.side_effect = record_progress
+    monkeypatch.setattr("gepa.core.engine.tqdm", MagicMock(return_value=bar))
+    adapter = _CountingAdapter()
+    examples = [{"id": i, "difficulty": 10} for i in range(2)]
+    result = gepa.optimize(
+        seed_candidate={"system_prompt": "weight=0"},
+        trainset=examples,
+        valset=examples,
+        adapter=adapter,
+        reflection_minibatch_size=1,
+        max_metric_calls=budget,
+        display_progress_bar=True,
+    )
+
+    assert adapter.examples_evaluated == result.total_metric_calls == budget
+    assert closed_at == [adapter.examples_evaluated]
+
+
 def test_resume_skips_seed_valset_evaluation(run_dir):
     """Resuming from a saved gepa_state.bin must not re-evaluate the seed candidate on the valset."""
     trainset = [{"id": i, "difficulty": i + 2} for i in range(3)]
