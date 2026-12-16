@@ -264,3 +264,35 @@ Provide the new instructions within ``` blocks."""
     def output_extractor(cls, lm_out: str) -> dict[str, str]:
         """Compatibility boundary for callers that require a proposal or error."""
         return {"new_instruction": parse_proposal(cls, lm_out).require()}
+
+
+def make_program_reflection_templates(program_summary: str, component_roles: Mapping[str, str]) -> dict[str, str]:
+    """Build per-component templates for ``gepa.optimize(reflection_prompt_template=...)``.
+
+    Describe the pipeline once in ``program_summary``. Map each candidate key to
+    its responsibilities and interface constraints in ``component_roles``.
+    Only the target component's role is included alongside the shared summary.
+    """
+    templates = {}
+    for name, role in component_roles.items():
+        context = f"Program overview:\n{program_summary}\n\nComponent to revise: {name}\nRole: {role}"
+        for placeholder in ("<curr_param>", "<side_info>"):
+            if placeholder in context:
+                raise ValueError(f"Program context for {name!r} contains reserved placeholder {placeholder}")
+
+        templates[name] = f"""{context}
+
+Current instructions for this component:
+```
+<curr_param>
+```
+
+Examples and feedback from running the program:
+```
+<side_info>
+```
+
+Feedback may describe failures elsewhere in the program. Identify which failures this component can address
+within its role. Revise only its instructions, preserving its input and output contract. Leave responsibilities
+of other components in place. Return the revised instructions within ``` blocks."""
+    return templates
