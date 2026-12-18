@@ -171,3 +171,34 @@ def test_string_candidate_snapshot_keeps_original_best_text():
 
     assert result.best_candidate == "seed"
     assert result.to_dict()["candidates"] == [{"current_candidate": "seed"}]
+
+
+def test_to_dict_keeps_report_edits_out_of_the_result():
+    result = GEPAResult(
+        candidates=[{"prompt": "seed"}, {"prompt": "next"}],
+        parents=[[None], [0]],
+        val_aggregate_scores=[0.71, 0.74],
+        val_subscores=[{"q": 0.71}, {"q": 0.74}],
+        per_val_instance_best_candidates={"q": {1}},
+        discovery_eval_counts=[0, 1],
+        best_outputs_valset={"q": [(1, "answer")]},
+        val_aggregate_subscores=[{"accuracy": 0.71}, {"accuracy": 0.74}],
+        objective_pareto_front={"accuracy": 0.74},
+    )
+
+    report = result.to_dict()
+    report["val_aggregate_scores"][:] = [round(score, 1) for score in report["val_aggregate_scores"]]
+    report["parents"][1].clear()
+    report["val_subscores"][1].clear()
+    report["best_outputs_valset"]["q"].clear()
+    report["val_aggregate_subscores"][1].clear()
+    report["objective_pareto_front"].clear()
+    report["discovery_eval_counts"].clear()
+
+    assert result.best_candidate == {"prompt": "next"}
+    assert result.parents == [[None], [0]]
+    assert result.val_subscores == [{"q": 0.71}, {"q": 0.74}]
+    assert result.best_outputs_valset == {"q": [(1, "answer")]}
+    assert result.val_aggregate_subscores == [{"accuracy": 0.71}, {"accuracy": 0.74}]
+    assert result.objective_pareto_front == {"accuracy": 0.74}
+    assert result.discovery_eval_counts == [0, 1]
