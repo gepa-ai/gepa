@@ -170,25 +170,36 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
         )
 
     def to_dict(self) -> dict[str, Any]:
+        """Copy the result containers for export, keeping user-provided output objects by reference."""
         cands = [dict(cand.items()) for cand in self.candidates]
 
         return {
             "candidates": cands,
-            "parents": self.parents,
-            "val_aggregate_scores": self.val_aggregate_scores,
-            "val_subscores": self.val_subscores,
-            "best_outputs_valset": self.best_outputs_valset,
+            "parents": [list(row) for row in self.parents],
+            "val_aggregate_scores": list(self.val_aggregate_scores),
+            "val_subscores": [dict(scores) for scores in self.val_subscores],
+            "best_outputs_valset": (
+                {val_id: list(outputs) for val_id, outputs in self.best_outputs_valset.items()}
+                if self.best_outputs_valset is not None
+                else None
+            ),
             "per_val_instance_best_candidates": {
                 val_id: list(front) for val_id, front in self.per_val_instance_best_candidates.items()
             },
-            "val_aggregate_subscores": self.val_aggregate_subscores,
+            "val_aggregate_subscores": (
+                [dict(scores) for scores in self.val_aggregate_subscores]
+                if self.val_aggregate_subscores is not None
+                else None
+            ),
             "per_objective_best_candidates": (
                 {k: list(v) for k, v in self.per_objective_best_candidates.items()}
                 if self.per_objective_best_candidates is not None
                 else None
             ),
-            "objective_pareto_front": self.objective_pareto_front,
-            "discovery_eval_counts": self.discovery_eval_counts,
+            "objective_pareto_front": (
+                dict(self.objective_pareto_front) if self.objective_pareto_front is not None else None
+            ),
+            "discovery_eval_counts": list(self.discovery_eval_counts),
             "total_metric_calls": self.total_metric_calls,
             "num_full_val_evals": self.num_full_val_evals,
             "run_dir": self.run_dir,
