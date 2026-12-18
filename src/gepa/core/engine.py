@@ -685,6 +685,14 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
                 num_actual_evals=num_actual_evals,
                 iteration_id=candidate_iteration_id,
             )
+            # Selection can drop or reorder proposals. Keep the legacy first-task
+            # trace intact and bind the actual minibatch to each accepted anchor.
+            if self.write_agent_state and (len(proposals) > 1 or len(trace_entry.get("tasks", [])) > 1):
+                trace_entry.setdefault("accepted_subsamples", {})[candidate_iteration_id] = {
+                    "subsample_ids": proposal.subsample_indices,
+                    "subsample_scores": proposal.subsample_scores_before,
+                    "new_subsample_scores": proposal.subsample_scores_after,
+                }
             self._log_proposal_lm_calls(iteration, proposal, candidate_idx=new_idx)
             notify_callbacks(
                 self.callbacks,
