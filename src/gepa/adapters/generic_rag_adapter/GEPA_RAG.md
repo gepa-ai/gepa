@@ -544,7 +544,7 @@ for i, (trajectory, score) in enumerate(zip(eval_batch.trajectories, eval_batch.
 ### Unified RAG Optimization Script
 We've consolidated all vector database examples into a single, unified script in `src/gepa/examples/rag_adapter/`:
 
-- **[Unified RAG Optimization](examples/rag_adapter/rag_optimization.py)** - One script supporting all vector stores
+- **[Unified RAG Optimization](../../examples/rag_adapter/rag_optimization.py)** - One script supporting all vector stores
   - ChromaDB - Local development, no Docker required
   - Weaviate - Production deployment with hybrid search
   - Qdrant - High performance with advanced filtering  
@@ -552,8 +552,8 @@ We've consolidated all vector database examples into a single, unified script in
   - LanceDB - Serverless, developer-friendly
 
 ### Quick Start Guide
-- **[RAG_GUIDE.md](examples/rag_adapter/RAG_GUIDE.md)** - Comprehensive setup instructions for the unified approach
-- **[requirements-rag.txt](examples/rag_adapter/requirements-rag.txt)** - All vector store dependencies in one file
+- **[RAG_GUIDE.md](../../examples/rag_adapter/RAG_GUIDE.md)** - Comprehensive setup instructions for the unified approach
+- **[requirements-rag.txt](../../examples/rag_adapter/requirements-rag.txt)** - All vector store dependencies in one file
 - **Docker Requirements** - Clear guidance on which vector stores need Docker vs. which don't
 - **Model Recommendations** - Performance expectations and use cases for each database
 
@@ -590,7 +590,7 @@ We welcome contributions! Priority areas:
 4. **Documentation**: Comprehensive docstrings and usage examples
 5. **Testing**: Unit tests for all public methods
 
-See our [contribution guide](CONTRIBUTING.md) for detailed instructions.
+See our [contribution guide](../../../../CONTRIBUTING.md) for detailed instructions.
 
 ## 📄 API Reference
 
