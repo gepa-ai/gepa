@@ -36,7 +36,7 @@ from gepa.proposer.reflective_mutation.base import (
     LanguageModel,
     ReflectionComponentSelector,
 )
-from gepa.proposer.reflective_mutation.reflection_lm import ReflectionLM, StatelessReflectionLM
+from gepa.proposer.reflective_mutation.reflection_lm import BatchReflectionLM, ReflectionLM, StatelessReflectionLM
 from gepa.strategies.batch_sampler import BatchSampler
 from gepa.strategies.instruction_proposal import InstructionProposalSignature
 from gepa.strategies.proposal_sampling import ProposalTask, SamplingStrategy, SingleMutationSampling
@@ -196,7 +196,9 @@ class ReflectiveMutationProposer:
         self,
         jobs: list[tuple[dict[str, str], Mapping[str, Sequence[Mapping[str, Any]]], list[str]]],
         metadatas: list[Mapping[str, Any] | None] | None = None,
-    ) -> list[tuple[dict[str, str], dict[str, str | list[dict[str, Any]]], dict[str, str], dict[str, Any]]]:
+        *,
+        isolate_failures: bool = False,
+    ) -> list[tuple[dict[str, str], dict[str, str | list[dict[str, Any]]], dict[str, str], dict[str, Any]] | None]:
         """Propose new texts for many tasks, batching the reflection LM calls.
 
         ReflectionLM implementations that provide ``reflect_many`` (e.g. the
@@ -208,42 +210,44 @@ class ReflectiveMutationProposer:
         index-aligned with ``jobs`` and forwarded per task on that fallback
         path (custom proposers receive it via ``metadata=``).
         """
-        mds: list[Mapping[str, Any] | None] = metadatas if metadatas is not None else [None] * len(jobs)
-        if (
-            self.adapter.propose_new_texts is not None
-            or self.custom_candidate_proposer is not None
-            or self._reflection_lm is None
-        ):
-            return [
-                self.propose_new_texts(cand, refds, comps, metadata=md)
-                for (cand, refds, comps), md in zip(jobs, mds, strict=True)
-            ]
+        mds = metadatas if metadatas is not None else [None] * len(jobs)
+        out: list[
+            tuple[dict[str, str], dict[str, str | list[dict[str, Any]]], dict[str, str], dict[str, Any]] | None
+        ] = []
+        try:
+            # A single job must use reflect() even if the LM supports a batch transport.
+            if (
+                len(jobs) > 1
+                and self.adapter.propose_new_texts is None
+                and self.custom_candidate_proposer is None
+                and isinstance(self._reflection_lm, BatchReflectionLM)
+            ):
+                results = list(self._reflection_lm.reflect_many(jobs))
+                if len(results) != len(jobs):
+                    raise ValueError(f"ReflectionLM.reflect_many returned {len(results)} results for {len(jobs)} jobs")
+                self._reflection_lm = results[-1][1]
+                return [
+                    (proposal.new_texts, proposal.prompts, proposal.raw_lm_outputs, proposal.metadata)
+                    for proposal, _next_lm in results
+                ]
 
-        # SingleMutationSampling is #307's original execution path. Going
-        # through reflect_many([job]) lets a batch-capable LM change its call
-        # transport (and potentially its result) despite there being no PxN
-        # parallelism to exploit.
-        if len(jobs) == 1:
-            return [self.propose_new_texts(*jobs[0], metadata=mds[0])]
-
-        reflect_many = getattr(self._reflection_lm, "reflect_many", None)
-        if reflect_many is not None:
-            results = list(reflect_many(jobs))
-            if len(results) != len(jobs):
-                raise ValueError(f"ReflectionLM.reflect_many returned {len(results)} results for {len(jobs)} jobs")
-        else:
-            results = []
-            for cand, refds, comps in jobs:
-                proposal, next_lm = self._reflection_lm.reflect(cand, refds, comps)
-                self._reflection_lm = next_lm  # chain stateful reflectors
-                results.append((proposal, next_lm))
-        if results:
-            # For batched reflection, chain to the final returned successor.
-            self._reflection_lm = results[-1][1]
-        return [
-            (proposal.new_texts, proposal.prompts, proposal.raw_lm_outputs, proposal.metadata)
-            for proposal, _next_lm in results
-        ]
+            for job, md in zip(jobs, mds, strict=True):
+                out.append(self.propose_new_texts(*job, metadata=md))
+        except Exception as e:
+            if not isolate_failures:
+                raise
+            self.logger.log(f"Batched reflection failed ({e}); retrying per task.")
+            self.logger.log(traceback.format_exc())
+            # Sequential successes already advanced the reflector. A failed
+            # reflect_many call, on the other hand, has no completed slots.
+            start = len(out)
+            for job, md in zip(jobs[start:], mds[start:], strict=True):
+                try:
+                    out.append(self.propose_new_texts(*job, metadata=md))
+                except Exception as e2:
+                    self.logger.log(f"Per-task reflection failed: {e2}")
+                    out.append(None)
+        return out
 
     def _propose_texts_batch_safe(
         self,
@@ -255,24 +259,7 @@ class ReflectiveMutationProposer:
         Returns ``None`` in the slot of any task whose reflection raised, so one
         bad task (or a failed batch) does not sink the whole iteration.
         """
-        if not jobs:
-            return []
-        mds: list[Mapping[str, Any] | None] = metadatas if metadatas is not None else [None] * len(jobs)
-        try:
-            return list(self._propose_texts_batch(jobs, mds))
-        except Exception as e:
-            self.logger.log(f"Batched reflection failed ({e}); retrying per task.")
-            self.logger.log(traceback.format_exc())
-            out: list[
-                tuple[dict[str, str], dict[str, str | list[dict[str, Any]]], dict[str, str], dict[str, Any]] | None
-            ] = []
-            for (cand, refds, comps), md in zip(jobs, mds, strict=True):
-                try:
-                    out.append(self.propose_new_texts(cand, refds, comps, metadata=md))
-                except Exception as e2:
-                    self.logger.log(f"Per-task reflection failed: {e2}")
-                    out.append(None)
-            return out
+        return self._propose_texts_batch(jobs, metadatas, isolate_failures=True)
 
     # ------------------------------------------------------------------
     # Batch evaluate helper
