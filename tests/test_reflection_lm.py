@@ -575,6 +575,47 @@ def test_stateful_reflection_lm_successor_is_chained():
     assert proposer._reflection_lm.generation == 2
 
 
+def test_retry_keeps_the_successful_reflection_and_its_successor():
+    calls = []
+
+    class Session:
+        def __init__(self, history=""):
+            self.history = history
+
+        def reflect(self, candidate, reflective_dataset, components_to_update):
+            label = candidate["c"]
+            calls.append(label)
+            if len(calls) == 2:
+                raise TimeoutError("transient failure")
+            history = self.history + label
+            return ReflectionProposal(new_texts={"c": history}), Session(history)
+
+    proposer = _make_proposer(reflection_strategy=Session())
+    jobs = [({"c": label}, _reflective_dataset(["c"]), ["c"]) for label in "ABC"]
+    results = proposer._propose_texts_batch_safe(jobs)
+
+    assert calls == ["A", "B", "B", "C"]
+    assert [result[0]["c"] for result in results] == ["A", "AB", "ABC"]
+    assert proposer._reflection_lm.history == "ABC"
+
+
+def test_custom_proposer_retry_preserves_successes_and_metadata_alignment():
+    calls = []
+
+    def propose(candidate, reflective_dataset, components_to_update, *, metadata):
+        calls.append((candidate["c"], metadata["iteration_id"]))
+        if candidate["c"] == "B":
+            raise TimeoutError("persistent failure")
+        return {"c": str(len(calls))}
+
+    proposer = _make_proposer(custom_candidate_proposer=propose)
+    jobs = [({"c": label}, _reflective_dataset(["c"]), ["c"]) for label in "ABC"]
+    results = proposer._propose_texts_batch_safe(jobs, [{"iteration_id": i} for i in range(3)])
+
+    assert calls == [("A", 0), ("B", 1), ("B", 1), ("C", 2)]
+    assert [result[0] if result else None for result in results] == [{"c": "1"}, None, {"c": "4"}]
+
+
 class _WrongLengthLM:
     def reflect(self, candidate, reflective_dataset, components_to_update):
         return ReflectionProposal(new_texts={}), self
