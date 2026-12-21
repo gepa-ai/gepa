@@ -51,6 +51,11 @@ Done.""",
             ("```You are a helpful assistant.\nBe concise.\n```", "You are a helpful assistant.\nBe concise."),
             # An output that is one ~~~ block; an embedded ~~~ example is not a wrapper
             ("~~~markdown\r\nThis is the instruction.\r\n~~~", "This is the instruction."),
+            ("~~~markdown\nStart.\n```python\npass\n```\nEnd.\n~~~", "Start.\n```python\npass\n```\nEnd."),
+            ("~~~\r\nRun this.\r\n```\r\nls\r\n```\r\n~~~~", "Run this.\r\n```\r\nls\r\n```"),
+            # Separate or mismatched tilde fences must not hide a backtick proposal.
+            ("~~~\nfirst\n~~~\n```\nproposal\n```\n~~~\nlast\n~~~", "proposal"),
+            ("~~~~\n```\nproposal\n```\n~~~", "proposal"),
             ("Do X.\n~~~\ncode\n~~~\nThen Y.", "Do X.\n~~~\ncode\n~~~\nThen Y."),
             (
                 """```markdown
