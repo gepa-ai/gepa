@@ -42,6 +42,45 @@ def test_tracking_key_is_forwarded_not_dropped():
     assert engine.gepa_config.tracking.key_prefix == "gepa/"
 
 
+@pytest.mark.parametrize(
+    "max_token_cost, max_reflection_cost, expected_cost",
+    [
+        (0.25, 1.0, 0.25),
+        (1.0, 0.25, 0.25),
+        (0.25, 0.25, 0.25),
+        (0.0, 1.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (0.25, None, 0.25),
+        (None, 0.25, 0.25),
+        (None, None, 0.75),
+    ],
+)
+def test_gepa_honors_both_cost_limits(tmp_path, max_token_cost, max_reflection_cost, expected_cost):
+    from gepa.optimize_anything import EngineConfig, optimize_anything
+
+    class MeteredLM(_FakeLM):
+        def __call__(self, prompt):
+            self.total_cost += 0.25
+            return super().__call__(prompt)
+
+    engine = EngineConfig(max_reflection_cost=max_reflection_cost, max_candidate_proposals=3)
+    lm = MeteredLM()
+    result = optimize_anything(
+        seed_candidate="short",
+        evaluator=_evaluator,
+        config=OptimizeAnythingConfig(
+            engine="gepa",
+            max_evals=20,
+            max_token_cost=max_token_cost,
+            output_dir=str(tmp_path),
+            engine_config={"engine": engine, "reflection": {"reflection_lm": lm}},
+        ),
+    )
+
+    assert lm.total_cost == result.metadata["adapter_cost"] == expected_cost
+    assert engine.max_reflection_cost == max_reflection_cost
+
+
 def test_unknown_key_fails_fast():
     """A misspelled engine_config key raises TypeError at construction."""
     with pytest.raises(TypeError):
