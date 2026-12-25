@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from gepa import CompositeStopper, MaxMetricCallsStopper, TimeoutStopCondition
 from gepa.core.callbacks import (
     BudgetUpdatedEvent,
     CandidateAcceptedEvent,
@@ -1372,3 +1373,40 @@ class TestIntegration:
             # and an iteration can consume multiple metric calls before completion
             assert last_call["metric_calls_used"] > 0
             assert "metric_calls_remaining" in last_call
+
+    @pytest.mark.parametrize(
+        ("stopper", "explicit_limit", "expected_total"),
+        [
+            (MaxMetricCallsStopper(10), 6, 6),
+            (MaxMetricCallsStopper(6), 10, 6),
+            (CompositeStopper(MaxMetricCallsStopper(6), TimeoutStopCondition(3600)), 10, 6),
+            (CompositeStopper(MaxMetricCallsStopper(6), MaxMetricCallsStopper(10), mode="all"), None, 10),
+            (CompositeStopper(MaxMetricCallsStopper(6), lambda state: True, mode="all"), None, None),
+        ],
+    )
+    def test_composite_metric_budget(self, monkeypatch, stopper, explicit_limit, expected_total):
+        from gepa import optimize
+
+        callback = RecordingCallback()
+        progress = Mock()
+        monkeypatch.setattr("gepa.core.engine.tqdm", progress)
+
+        result = optimize(
+            seed_candidate={"instructions": "initial"},
+            trainset=[{"input": "test", "answer": "expected", "additional_context": {}}],
+            task_lm=Mock(return_value="response"),
+            reflection_lm=Mock(return_value="```improved```"),
+            callbacks=[callback],
+            stop_callbacks=stopper,
+            max_metric_calls=explicit_limit,
+            display_progress_bar=True,
+            reflection_minibatch_size=1,
+        )
+
+        assert progress.call_args.kwargs.get("total") == expected_total
+        updates = callback.get_calls("on_budget_updated")
+        assert updates
+        assert updates[-1]["metric_calls_used"] == result.total_metric_calls
+        for update in updates:
+            remaining = None if expected_total is None else max(0, expected_total - update["metric_calls_used"])
+            assert update["metric_calls_remaining"] == remaining
