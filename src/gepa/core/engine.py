@@ -54,13 +54,29 @@ from gepa.proposer.reflective_mutation.reflective_mutation import ReflectiveMuta
 from gepa.strategies.acceptance import AcceptanceCriterion, ImprovementOrEqualAcceptance, StrictImprovementAcceptance
 from gepa.strategies.eval_policy import EvaluationPolicy, FullEvaluationPolicy
 from gepa.strategies.proposal_selection import AllImprovements, SelectionStrategy
-from gepa.utils import StopperProtocol
+from gepa.utils import CompositeStopper, StopperProtocol
 
 # Import tqdm for progress bar functionality
 try:
     from tqdm import tqdm
 except ImportError:
     tqdm = None
+
+
+def _metric_call_limit(stopper: StopperProtocol | None) -> int | None:
+    """Find the configured metric budget without calling stateful stoppers."""
+    if not isinstance(stopper, CompositeStopper):
+        limit = getattr(stopper, "max_metric_calls", None)
+        return limit if isinstance(limit, int) else None
+
+    limits = [_metric_call_limit(child) for child in stopper.stoppers]
+    known = [limit for limit in limits if limit is not None]
+    if stopper.mode == "any":
+        return min(known, default=None)
+    # With "all", a timeout or other unbounded condition can keep the run going.
+    if stopper.mode == "all" and len(known) == len(limits):
+        return max(known, default=None)
+    return None
 
 
 def _record_proposal_evals(trace_entry: dict, proposal: "CandidateProposal") -> None:
@@ -718,24 +734,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
             if tqdm is None:
                 raise ImportError("tqdm must be installed when display_progress_bar is enabled")
 
-            # Check if stop_callback contains MaxMetricCallsStopper
-            total_calls: int | None = None
-            stop_cb = self.stop_callback
-            if stop_cb is not None:
-                max_calls_attr = getattr(stop_cb, "max_metric_calls", None)
-                if isinstance(max_calls_attr, int):
-                    # Direct MaxMetricCallsStopper
-                    total_calls = max_calls_attr
-                else:
-                    stoppers = getattr(stop_cb, "stoppers", None)
-                    if stoppers is not None:
-                        # CompositeStopper - iterate to find MaxMetricCallsStopper
-                        for stopper in stoppers:
-                            stopper_max = getattr(stopper, "max_metric_calls", None)
-                            if isinstance(stopper_max, int):
-                                total_calls = stopper_max
-                                break
-
+            total_calls = _metric_call_limit(self.stop_callback)
             if total_calls is not None:
                 progress_bar = tqdm(total=total_calls, desc="GEPA Optimization", unit="rollouts")
             else:
@@ -1279,24 +1278,9 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         return False
 
     def _get_remaining_budget(self, state: GEPAState[RolloutOutput, DataId]) -> int | None:
-        """Get remaining metric calls budget, or None if unlimited."""
-        stop_cb = self.stop_callback
-        if stop_cb is None:
-            return None
-
-        max_calls = getattr(stop_cb, "max_metric_calls", None)
-        if isinstance(max_calls, int):
-            return max(0, max_calls - state.total_num_evals)
-
-        # Check for CompositeStopper
-        stoppers = getattr(stop_cb, "stoppers", None)
-        if stoppers is not None:
-            for stopper in stoppers:
-                stopper_max = getattr(stopper, "max_metric_calls", None)
-                if isinstance(stopper_max, int):
-                    return max(0, stopper_max - state.total_num_evals)
-
-        return None
+        """Get the remaining metric budget, or None if no limit is known."""
+        limit = _metric_call_limit(self.stop_callback)
+        return None if limit is None else max(0, limit - state.total_num_evals)
 
     def request_stop(self) -> None:
         """Manually request the optimization to stop gracefully."""
