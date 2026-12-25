@@ -224,6 +224,8 @@ class EvalServer:
                 self._examples[eid] = item
                 self._split_ids[split_name].append(eid)
 
+        self._assign_repeated_ids()
+
         self._pool = ThreadPoolExecutor(max_workers=max_concurrency)
         self._server: HTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -231,6 +233,29 @@ class EvalServer:
         self._http_stopped = False
 
     # ── Direct Python API (used by in-process engines like GEPA) ───────
+
+    def _assign_repeated_ids(self) -> None:
+        """Give repeated positions separate result slots without taking a later example's ID."""
+        aliases: dict[tuple[str, int], str] = {}
+        for split, ids in self._split_ids.items():
+            counts: dict[str, int] = {}
+            for i, eid in enumerate(ids):
+                occurrence = counts.get(eid, 0)
+                counts[eid] = occurrence + 1
+                if occurrence == 0:
+                    continue
+
+                # Matching occurrences of a shared example keep sharing an ID across splits.
+                key = (eid, occurrence)
+                if key not in aliases:
+                    alias = f"{split}_{i}"
+                    suffix = 1
+                    while alias in self._examples:
+                        alias = f"{split}_{i}_{suffix}"
+                        suffix += 1
+                    self._examples[alias] = self._examples[eid]
+                    aliases[key] = alias
+                ids[i] = aliases[key]
 
     def iter_split(self, split: str) -> Iterator[tuple[str, Any]]:
         """Yield ``(id, item)`` pairs for the given split (``train``/``val``).
