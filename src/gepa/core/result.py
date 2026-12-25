@@ -40,7 +40,9 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
         ``to_dict()`` / ``from_dict()`` for JSON-safe round-tripping of the
         candidate pool and GEPA-core fields. ``eval_log``, ``metadata``, and
         ``eval_server_calls`` are runtime conveniences and are omitted so the
-        JSON contract stays byte-stable.
+        JSON contract stays byte-stable. Snapshots whose validation IDs are
+        integers and/or strings preserve their types through JSON via an optional
+        schema-2 ID mapping; string-only snapshots are unchanged.
 
     Example::
 
@@ -172,7 +174,7 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
     def to_dict(self) -> dict[str, Any]:
         cands = [dict(cand.items()) for cand in self.candidates]
 
-        return {
+        result = {
             "candidates": cands,
             "parents": self.parents,
             "val_aggregate_scores": self.val_aggregate_scores,
@@ -197,6 +199,53 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
             "best_idx": self.best_idx,
             "validation_schema_version": GEPAResult._VALIDATION_SCHEMA_VERSION,
         }
+
+        # Reserve literal strings across all ID-bearing fields before allocating
+        # wire keys. A single integer ID must have the same key in every field.
+        id_fields = [*self.val_subscores, self.per_val_instance_best_candidates]
+        if self.best_outputs_valset is not None:
+            id_fields.append(self.best_outputs_valset)
+        # Common string-only snapshots do not need an ID set or new dictionaries.
+        if all(type(val_id) is str for mapping in id_fields for val_id in mapping):
+            return result
+
+        integer_ids: set[int] = set()
+        reserved: set[str] = set()
+        for mapping in id_fields:
+            for val_id in mapping:
+                if type(val_id) is int:
+                    integer_ids.add(val_id)
+                elif type(val_id) is str:
+                    reserved.add(val_id)
+                else:
+                    # Other opaque DataId types retain their prior behavior.
+                    # Do not deduplicate across types before checking: 1 == 1.0.
+                    return result
+        if not integer_ids:
+            return result
+
+        wire_keys: dict[int, str] = {}
+        for val_id in sorted(integer_ids):
+            key = str(val_id)
+            if key in reserved:
+                prefix = f"int:{val_id}"
+                key = prefix
+                suffix = 1
+                while key in reserved:
+                    key = f"{prefix}:{suffix}"
+                    suffix += 1
+            reserved.add(key)
+            wire_keys[val_id] = key
+
+        def encode(mapping: dict[Any, Any]) -> dict[Any, Any]:
+            return {wire_keys[val_id] if type(val_id) is int else val_id: value for val_id, value in mapping.items()}
+
+        result["val_subscores"] = [encode(scores) for scores in self.val_subscores]
+        result["per_val_instance_best_candidates"] = encode(result["per_val_instance_best_candidates"])
+        if self.best_outputs_valset is not None:
+            result["best_outputs_valset"] = encode(self.best_outputs_valset)
+        result["validation_ids"] = [[key, val_id] for val_id, key in wire_keys.items()]
+        return result
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "GEPAResult[RolloutOutput, DataId]":
@@ -247,8 +296,32 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
     @staticmethod
     def _from_dict_v2(d: dict[str, Any]) -> "GEPAResult[RolloutOutput, DataId]":
         kwargs = GEPAResult._common_kwargs_from_dict(d)
-        kwargs["val_subscores"] = [dict(scores) for scores in d.get("val_subscores", [])]
-        per_val_instance_best_candidates_data = d.get("per_val_instance_best_candidates", {})
+        validation_ids: dict[str, int] = {}
+        restored_ids: set[int] = set()
+        entries = d.get("validation_ids", [])
+        if not isinstance(entries, list):
+            raise ValueError("Invalid GEPAResult validation_ids mapping")
+        for entry in entries:
+            if not isinstance(entry, tuple | list) or len(entry) != 2:
+                raise ValueError("Invalid GEPAResult validation_ids entry")
+            key, val_id = entry
+            if type(key) is not str or type(val_id) is not int or key in validation_ids or val_id in restored_ids:
+                raise ValueError("Invalid or duplicate GEPAResult validation_ids entry")
+            validation_ids[key] = val_id
+            restored_ids.add(val_id)
+
+        def decode(mapping: dict[Any, Any]) -> dict[Any, Any]:
+            if not validation_ids:
+                return dict(mapping)
+            decoded = {validation_ids.get(key, key): value for key, value in mapping.items()}
+            if len(decoded) != len(mapping):
+                raise ValueError("Duplicate GEPAResult validation ID after decoding")
+            return decoded
+
+        kwargs["val_subscores"] = [
+            decode(dict(scores)) if validation_ids else dict(scores) for scores in d.get("val_subscores", [])
+        ]
+        per_val_instance_best_candidates_data = decode(d.get("per_val_instance_best_candidates", {}))
         kwargs["per_val_instance_best_candidates"] = {
             val_id: set(candidates_on_front)
             for val_id, candidates_on_front in per_val_instance_best_candidates_data.items()
@@ -258,7 +331,7 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
         if best_outputs_valset is not None:
             kwargs["best_outputs_valset"] = {
                 val_id: [(program_idx, output) for program_idx, output in outputs]
-                for val_id, outputs in best_outputs_valset.items()
+                for val_id, outputs in decode(best_outputs_valset).items()
             }
         else:
             kwargs["best_outputs_valset"] = None
