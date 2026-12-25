@@ -44,6 +44,27 @@ def test_default_loader_positional_integer_ids():
     assert_round_trip(result)
 
 
+def test_integer_only_payload_preserves_direct_keys_across_fields():
+    result = make_result(
+        [{0: 0.25, -7: 0.75}, {2**128: 0.5}],
+        {0: {0}, -3: {1}},
+        {0: [(0, "out")], 9: [(1, "output only")]},
+    )
+    payload = result.to_dict()
+    assert payload["val_subscores"][0][0] == 0.25
+    assert payload["val_subscores"][0][-7] == 0.75
+    assert payload["val_subscores"][1][2**128] == 0.5
+    assert payload["per_val_instance_best_candidates"][0] == [0]
+    assert payload["per_val_instance_best_candidates"][-3] == [1]
+    assert payload["best_outputs_valset"][0] == [(0, "out")]
+    assert payload["best_outputs_valset"][9] == [(1, "output only")]
+    assert payload["validation_ids"] == [[str(key), key] for key in [-7, -3, 0, 9, 2**128]]
+    wire = assert_round_trip(result)
+    assert wire["val_subscores"][0]["0"] == 0.25
+    assert wire["per_val_instance_best_candidates"]["-3"] == [1]
+    assert wire["best_outputs_valset"]["9"] == [[1, "output only"]]
+
+
 def test_mixed_id_and_literal_surrogate_collisions():
     keys = [1, "1", "int:1", "int:1:1", "int:1:2", -1, "-1", "int:-1", "", "☃", 2**128]
     scores = {key: i / 10 for i, key in enumerate(keys)}
@@ -185,4 +206,8 @@ def test_optimizer_list_backed_validation_result_round_trip():
     assert {0, 1} <= result.val_subscores[0].keys()
     assert result.best_outputs_valset is not None
     assert {0, 1} <= result.best_outputs_valset.keys()
+    payload = result.to_dict()
+    assert payload["val_subscores"][0][0] == result.val_subscores[0][0]
+    assert set(payload["per_val_instance_best_candidates"][0]) == result.per_val_instance_best_candidates[0]
+    assert payload["best_outputs_valset"][0] == result.best_outputs_valset[0]
     assert_round_trip(result)

@@ -223,6 +223,10 @@ class GEPAResult(Generic[RolloutOutput, DataId]):
                     return result
         if not integer_ids:
             return result
+        if not reserved:
+            # JSON turns integer keys into strings itself, so callers can keep using integers here.
+            result["validation_ids"] = [[str(val_id), val_id] for val_id in sorted(integer_ids)]
+            return result
 
         wire_keys: dict[int, str] = {}
         for val_id in sorted(integer_ids):
