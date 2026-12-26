@@ -16,12 +16,12 @@ class RoundRobinReflectionComponentSelector(ReflectionComponentSelector):
         candidate_idx: int,
         candidate: dict[str, str],
     ) -> list[str]:
-        pid = state.named_predictor_id_to_update_next_for_program_candidate[candidate_idx]
-        state.named_predictor_id_to_update_next_for_program_candidate[candidate_idx] = (pid + 1) % len(
-            state.list_of_named_predictors
-        )
-        name = state.list_of_named_predictors[pid]
-        return [name]
+        # A new seed on resume can inherit a cursor from a candidate with different components.
+        names = list(candidate)
+        cursors = state.named_predictor_id_to_update_next_for_program_candidate
+        pid = cursors[candidate_idx] % len(names)
+        cursors[candidate_idx] = (pid + 1) % len(names)
+        return [names[pid]]
 
 
 class AllReflectionComponentSelector(ReflectionComponentSelector):

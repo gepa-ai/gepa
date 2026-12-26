@@ -3,11 +3,26 @@ from unittest.mock import Mock, patch
 import pytest
 
 from gepa import optimize
+from gepa.core.state import GEPAState, ValsetEvaluation, new_iteration_id
 from gepa.strategies.batch_sampler import EpochShuffledBatchSampler
 from gepa.strategies.component_selector import (
     AllReflectionComponentSelector,
     RoundRobinReflectionComponentSelector,
 )
+
+
+def test_round_robin_uses_components_of_the_selected_candidate():
+    selector = RoundRobinReflectionComponentSelector()
+    evaluation = ValsetEvaluation(outputs_by_val_id={}, scores_by_val_id={})
+    seed = {"system_prompt": "", "user_prompt": ""}
+    state = GEPAState(seed, evaluation)
+    assert selector(state, [], [], 0, seed) == ["system_prompt"]
+
+    # A new seed on resume inherits the parent's cursor, but can have fewer components.
+    resumed = {"prompt": ""}
+    idx = state.update_state_with_new_program([0], resumed, evaluation, None, 0, iteration_id=new_iteration_id())
+    assert selector(state, [], [], idx, resumed) == ["prompt"]
+    assert selector(state, [], [], 0, seed) == ["user_prompt"]
 
 
 @pytest.fixture
