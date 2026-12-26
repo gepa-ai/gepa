@@ -81,6 +81,9 @@ gskill = [
 "Homepage" = "https://github.com/gepa-ai/gepa"
 "Bug Tracker" = "https://github.com/gepa-ai/gepa/issues"
 
+[tool.uv]
+default-groups = ["lint"]
+
 [dependency-groups]
 lint = [
     "pre-commit>=4.5.0",
