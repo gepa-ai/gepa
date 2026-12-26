@@ -163,7 +163,7 @@ jobs:
         run: uv run --no-sync diff-cover coverage.xml --html-report index.html
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        uses: codecov/codecov-action@v7
         continue-on-error: true
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
