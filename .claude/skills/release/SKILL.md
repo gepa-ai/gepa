@@ -24,6 +24,7 @@ Default range: `main..develop`. If the user says to **omit uncommitted changes**
 1. `git fetch origin`, then `git log main..develop --format='%h %s' --reverse`, and read the commit bodies.
 2. `git diff main..develop --stat`, then open: `src/gepa/core/`, `proposer/`, `adapters/`, `strategies/`, `logging/`, the public `optimize` / `optimize_anything` API and callbacks, `pyproject.toml` extras.
 3. Group the findings into user-facing areas.
+4. `git log develop..main`: if `main` has non-merge commits that `develop` lacks, check the merged result, not just `develop`. `git merge-tree --write-tree main develop` prints the merged tree; a textually clean merge can still be broken (two `[tool.uv]` tables make `pyproject.toml` unparseable).
 
 **Changelog scope:** include the public API, optimization behavior, adapters and integrations, logging and tracking, extras and packaging, and documented config. Leave out tooling, `.claude/` config, CI, and refactors or tests with no visible effect. If the delta is all internal, do not release unless asked. A summary-only request gets the range, the commit count, and the grouped summary, with no edits.
 
@@ -73,7 +74,10 @@ make pre-commit   # hooks + ruff format + ruff check
 uv build          # the package must build
 make typecheck    # pyright
 make test         # pytest with coverage (CI threshold: 70%)
+uv run --no-sync coverage report --fail-under 70   # make test only collects the data
 ```
+
+A brawler hook blocks a bare `make test`. This gate needs the full GEPA suite (about 1 min), so run it as `ALLOW_FULL_PYTEST=1 make test`.
 
 1. Every command must exit 0.
 2. If any fails, fix the code or config and re-run the **full** sequence. Follow the `development` skill (static checks and tests) while fixing.

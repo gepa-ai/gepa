@@ -1,16 +1,14 @@
 # Changelog
 
-## [0.2.1] - 2026-09-26
+## [0.3.0] - 2026-12-26
 
-This release improves evaluation budget accounting when adapters run metrics more than once per example.
+This release lets callbacks follow full validation set evaluations and merge evaluations, and attributes each result to the iteration that produced the candidate.
 
-**Optimization engine and strategies:**
+**Callbacks:**
 
-* The engine now tracks the actual number of metric calls reported by evaluators instead of assuming one call per validation example.
-* Seed-candidate initialization charges the reported metric-call count, so repeated executions during the initial valset evaluation count correctly toward `max_metric_calls`.
-* Evaluation caching propagates reported call counts for uncached batches, keeping budget usage accurate across the run.
+* New `on_full_evaluation_start` callback with a `FullEvaluationStartEvent` (`iteration`, `parent_ids`, `source`), fired before an accepted reflective proposal or merge is evaluated on the validation set, in the thread that runs the evaluation.
+* `EvaluationStartEvent` and `EvaluationEndEvent` have an optional `purpose` field: `merge_subsample` for a merged candidate evaluated on the validation subsample its parents share. When absent, it means `minibatch`.
 
-**API surface (`optimize`, callbacks, results):**
+**Optimization engine:**
 
-* Evaluator functions may return a fourth value with the number of metric calls for the batch; omitting it still defaults to one call per example for backward compatibility.
-* Adapters can set `num_metric_calls` on `EvaluationBatch` to report repeated executions; `reported_metric_calls()` derives the charge from that value or the batch size.
+* With `num_parallel_proposals > 1`, `on_valset_evaluated`, `on_pareto_front_updated`, the "Found a better program" log line and the tracked `candidates` table now report the iteration that produced the candidate instead of the current one.

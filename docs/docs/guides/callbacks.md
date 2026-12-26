@@ -44,7 +44,7 @@ result = gepa.optimize(
 
 ## Complete Event Reference
 
-GEPA fires 21 event types.  Each is a `TypedDict` — access fields with `event["field"]`.
+GEPA fires 23 event types.  Each is a `TypedDict` — access fields with `event["field"]`.
 
 ### Optimization lifecycle
 

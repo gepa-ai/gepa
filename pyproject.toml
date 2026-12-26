@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 #replace_package_name_marker
 name="gepa"
 #replace_package_version_marker
-version="0.2.1"
+version="0.3.0"
 description = "A framework for optimizing textual system components (AI prompts, code snippets, etc.) using LLM-based reflection and Pareto-efficient evolutionary search."
 readme = "README.md"
 authors = [
@@ -81,15 +81,16 @@ gskill = [
 "Homepage" = "https://github.com/gepa-ai/gepa"
 "Bug Tracker" = "https://github.com/gepa-ai/gepa/issues"
 
-[tool.uv]
-default-groups = ["lint"]
-
 [dependency-groups]
 lint = [
     "pre-commit>=4.5.0",
     "pyright>=1.1.388",
     "ruff>=0.6.9",
 ]
+
+[tool.uv]
+required-version = "0.11.2"
+default-groups = ["lint"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
