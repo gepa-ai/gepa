@@ -61,7 +61,12 @@ class OptimizationStartEvent(TypedDict):
 
 
 class OptimizationEndEvent(TypedDict):
-    """Event for on_optimization_end callback."""
+    """Event for on_optimization_end callback.
+
+    ``total_iterations`` counts iterations across the full run, including those
+    loaded from a checkpoint. The initial seed is iteration 0. Adding a new
+    seed on resume counts as one iteration.
+    """
 
     best_candidate_idx: int
     total_iterations: int

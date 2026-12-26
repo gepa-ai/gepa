@@ -966,6 +966,42 @@ class _CountingAdapter:
         return dict.fromkeys(components_to_update, f"weight={weight + 1}")
 
 
+def test_reported_iteration_count_across_resume(run_dir, monkeypatch):
+    from gepa.logging.experiment_tracker import ExperimentTracker
+
+    events = []
+    summaries = []
+
+    class Recorder:
+        def on_optimization_end(self, event):
+            events.append(event["total_iterations"])
+
+    monkeypatch.setattr(ExperimentTracker, "log_summary", lambda self, summary: summaries.append(summary))
+    examples = [{"id": 0, "difficulty": 10}]
+
+    def run(weight, budget):
+        gepa.optimize(
+            seed_candidate={"system_prompt": f"weight={weight}"},
+            trainset=examples,
+            valset=examples,
+            adapter=_CountingAdapter(),
+            reflection_lm=None,
+            reflection_minibatch_size=1,
+            max_metric_calls=budget,
+            callbacks=[Recorder()],
+            run_dir=str(run_dir),
+        )
+
+    run(0, 1)  # The initial seed uses the entire budget.
+    run(0, 2)  # One optimization iteration.
+    run(0, 0)  # No more work on resume.
+    run(99, 0)  # An unseen seed is admitted before the loop.
+    run(99, 0)  # Resuming with the same seed does not count it twice.
+
+    assert events == [0, 1, 1, 2, 2]
+    assert [summary["total_iterations"] for summary in summaries] == events
+
+
 def test_resume_skips_seed_valset_evaluation(run_dir):
     """Resuming from a saved gepa_state.bin must not re-evaluate the seed candidate on the valset."""
     trainset = [{"id": i, "difficulty": i + 2} for i in range(3)]
