@@ -538,6 +538,11 @@ class EngineConfig:
     write_agent_state: bool = field(default=False, kw_only=True)
     stop_at_score: float | None = field(default=None, kw_only=True)
     """Stop once the best valset aggregate score reaches this threshold."""
+    max_reflection_tokens: int | None = field(default=None, kw_only=True)
+    """Stop once the reflection LM's cumulative input + output tokens reach this budget.
+
+    Token counts come from the provider for ``gepa.lm.LM``; for plain callables they
+    are estimated from string lengths (~4 characters per token)."""
 
 
 def _build_reflection_prompt_template(objective: str | None = None, background: str | None = None) -> str:
@@ -1477,6 +1482,25 @@ def optimize_anything(
         )
         stop_callbacks_list.append(
             MaxReflectionCostStopper(config.engine.max_reflection_cost, reflection_lm=cost_source)
+        )
+
+    if config.engine.max_reflection_tokens is not None:
+        from gepa.utils import MaxReflectionTokensStopper
+
+        # Same effective spender as the cost stopper above.
+        token_source = (
+            config.reflection.reflection_strategy
+            or config.reflection.custom_candidate_proposer
+            or config.reflection.reflection_lm
+        )
+        if not (hasattr(token_source, "total_tokens_in") and hasattr(token_source, "total_tokens_out")):
+            raise ValueError(
+                "max_reflection_tokens is set but the reflection LM, strategy, or proposer does not expose "
+                "total_tokens_in and total_tokens_out — the token stopper would silently never fire. "
+                "Expose these properties, or remove max_reflection_tokens."
+            )
+        stop_callbacks_list.append(
+            MaxReflectionTokensStopper(config.engine.max_reflection_tokens, reflection_lm=token_source)
         )
 
     if not stop_callbacks_list:
