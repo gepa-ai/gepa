@@ -60,6 +60,31 @@ class TestEvaluationCache:
         assert "ex1" in cached_results and "ex2" in cached_results
         assert uncached_ids == ["ex3"]
 
+    def test_repeated_misses_are_evaluated_once_in_first_seen_order(self):
+        cache: EvaluationCache = EvaluationCache()
+        candidate = {"prompt": "test"}
+        cache.put(candidate, "a", "A", 0.5, split=TRAINSET_CACHE_SPLIT)
+        ids = ["c", "a", "b", "c", "a", "b"]
+        fetched = []
+
+        def fetch(batch):
+            fetched.append(batch)
+            return batch
+
+        def evaluate(batch, candidate):
+            scores = [{"c": 0.3, "b": 0.2}[eid] for eid in batch]
+            return [eid.upper() for eid in batch], scores, [{"accuracy": s} for s in scores]
+
+        for expected_calls in (2, 0):
+            outputs, scores, objectives, calls = cache.evaluate_with_cache_full(
+                candidate, ids, fetch, evaluate, split=TRAINSET_CACHE_SPLIT
+            )
+            assert fetched == [["c", "b"]]
+            assert calls == expected_calls
+            assert [outputs[eid] for eid in ids] == ["C", "A", "B", "C", "A", "B"]
+            assert [scores[eid] for eid in ids] == [0.3, 0.5, 0.2, 0.3, 0.5, 0.2]
+            assert objectives == {"c": {"accuracy": 0.3}, "b": {"accuracy": 0.2}}
+
     def test_put_batch(self):
         """Test batch put functionality."""
         cache: EvaluationCache = EvaluationCache()
