@@ -658,7 +658,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
                 trace_entry["proposal_accepted"] = False
             return False
 
-        # 3) Full-valset eval of the selected candidates (one batched, read-only call).
+        # 3) Evaluate the selected candidates using the configured validation policy.
         valset_evals = self._evaluate_programs_on_valset([p.candidate for p in selected], state)
 
         # 4) Add each selected candidate to the pool, in order.
@@ -667,7 +667,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
             new_sum = sum(proposal.subsample_scores_after or [])
             self.logger.log(
                 f"Iteration {iteration}: Accepted candidate (subsample score "
-                f"{sum(proposal.subsample_scores_before or [])} -> {new_sum}); running full eval."
+                f"{sum(proposal.subsample_scores_before or [])} -> {new_sum})."
             )
             # Each accepted candidate in a batch needs its own on-disk anchor.
             # The first keeps the iteration's id (back-compat: agents still find
@@ -895,7 +895,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         )
 
         self.logger.log(
-            f"Iteration {state.i + 1}: Base program full valset score: {base_val_avg} "
+            f"Iteration {state.i + 1}: Base program valset score: {base_val_avg} "
             f"over {base_val_coverage} / {len(valset)} examples"
         )
 
