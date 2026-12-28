@@ -23,6 +23,7 @@ from gepa.strategies.proposal_sampling import (
 from gepa.strategies.proposal_selection import (
     AllImprovements,
     BestImprovement,
+    GreedyCoverage,
     TopKImprovements,
 )
 
@@ -172,6 +173,43 @@ class TestSelectionStrategies:
         assert len(accepted) == 2
         assert accepted[0].subsample_scores_after == [0.9]
         assert accepted[1].subsample_scores_after == [0.8]
+
+    def test_coverage_selects_complementary_gains_by_id(self, mock_state):
+        def proposal(text, ids, before, after):
+            return CandidateProposal({"prompt": text}, [0], ids, before, after)
+
+        first = proposal("first", ["a", "b"], [0, 0], [1, 1])
+        overlap = proposal("overlap", ["b", "a"], [0, 0], [1, 0.9])
+        other = proposal("other", ["b", "c"], [0, 0.2], [0.8, 1])
+        rejected = proposal("regression", ["d", "e"], [0, 2], [2, 0])
+        duplicate = proposal("first", ["d"], [0], [1])
+        proposals = [first, overlap, other, rejected, duplicate]
+        selected = GreedyCoverage(k=3).select(proposals, mock_state, StrictImprovementAcceptance())
+        assert selected == [first, other]
+
+    def test_coverage_counts_only_marginal_gain_and_ignores_padding(self, mock_state):
+        padded = CandidateProposal({"p": "padded"}, [0], [1, 1], [0, 0], [0.6, 0.6])
+        broad = CandidateProposal({"p": "broad"}, [0], [1, 2], [0, 0], [0.5, 0.5])
+        novel = CandidateProposal({"p": "novel"}, [0], [3], [0], [0.2])
+        selected = GreedyCoverage(k=2).select([padded, broad, novel], mock_state, StrictImprovementAcceptance())
+        assert selected == [broad, novel]
+
+    def test_coverage_keeps_best_net_improvement_first(self, mock_state):
+        risky = CandidateProposal({"p": "risky"}, [0], [1, 2, 3], [0, 0, 1], [1, 1, 0])
+        steady = CandidateProposal({"p": "steady"}, [0], [1, 2, 3], [0, 0, 1], [1, 0.5, 1])
+        selected = GreedyCoverage(k=2).select([risky, steady], mock_state, StrictImprovementAcceptance())
+        assert selected == [steady, risky]
+
+    def test_coverage_requires_paired_examples(self, mock_state):
+        with pytest.raises(ValueError, match="positive"):
+            GreedyCoverage(k=0)
+        proposal = self._make_proposal(0, 1)
+        proposal.subsample_scores_after = [float("inf")]
+        with pytest.raises(ValueError, match="finite"):
+            GreedyCoverage(k=1).select([proposal], mock_state, StrictImprovementAcceptance())
+        proposal.subsample_indices = None
+        with pytest.raises(ValueError, match="subsample IDs"):
+            GreedyCoverage(k=1).select([proposal], mock_state, StrictImprovementAcceptance())
 
 
 class TestDefaultBatchEvaluate:
@@ -390,7 +428,9 @@ def test_selection_dropped_rejection_reason_is_truthful():
     logged: list[str] = []
     mock_engine.logger.log = lambda m: logged.append(m)
     events: list[dict] = []
-    mock_engine.callbacks = [type("Cb", (), {"on_candidate_rejected": staticmethod(lambda e: events.append(dict(e)))})()]
+    mock_engine.callbacks = [
+        type("Cb", (), {"on_candidate_rejected": staticmethod(lambda e: events.append(dict(e)))})()
+    ]
 
     GEPAEngine._report_rejected_proposal(mock_engine, proposal, 3, MagicMock(), dropped_by_selection=True)
 

@@ -34,7 +34,7 @@ from gepa.strategies.proposal_sampling import (
     SameParentSampling,
     SingleMutationSampling,
 )
-from gepa.strategies.proposal_selection import AllImprovements, BestImprovement, TopKImprovements
+from gepa.strategies.proposal_selection import AllImprovements, BestImprovement, GreedyCoverage, TopKImprovements
 
 TRAIN = [{"k": i} for i in range(10)]
 
@@ -213,12 +213,31 @@ CONFIGS = [
     ("single-all-plain", SingleMutationSampling, AllImprovements, SyntheticAdapter, False, 1, None),
     ("pxn4x4-top2-plain", lambda: PxNSampling(p=4, n=4), lambda: TopKImprovements(k=2), SyntheticAdapter, False, 16, 2),
     ("pxn4x4-best-batched-cache", lambda: PxNSampling(p=4, n=4), BestImprovement, BatchedSyntheticAdapter, True, 16, 1),
+    (
+        "same4-coverage",
+        lambda: SameParentSampling(n=4),
+        lambda: GreedyCoverage(k=2),
+        BatchedSyntheticAdapter,
+        False,
+        4,
+        None,
+    ),
     ("same4-all-batched", lambda: SameParentSampling(n=4), AllImprovements, BatchedSyntheticAdapter, False, 4, None),
-    ("indep4-top2-cache", lambda: IndependentSampling(n=4), lambda: TopKImprovements(k=2), SyntheticAdapter, True, 4, 2),
+    (
+        "indep4-top2-cache",
+        lambda: IndependentSampling(n=4),
+        lambda: TopKImprovements(k=2),
+        SyntheticAdapter,
+        True,
+        4,
+        2,
+    ),
 ]
 
 
-@pytest.mark.parametrize("name,sampling,selection,adapter_cls,cache,expect_tasks,topk", CONFIGS, ids=[c[0] for c in CONFIGS])
+@pytest.mark.parametrize(
+    "name,sampling,selection,adapter_cls,cache,expect_tasks,topk", CONFIGS, ids=[c[0] for c in CONFIGS]
+)
 def test_multi_proposal_invariants(tmp_path, name, sampling, selection, adapter_cls, cache, expect_tasks, topk):
     result, adapter, by = _run(sampling(), selection(), adapter_cls, cache, tmp_path / name)
     _assert_invariants(result, adapter, by, tmp_path / name, expect_tasks, topk)
@@ -316,9 +335,7 @@ def test_identical_children_are_deduplicated(tmp_path):
     )
     candidates = [c["system_prompt"] for c in result.candidates]
     assert len(candidates) == len(set(candidates)), f"duplicate pool entries: {candidates}"
-    dup_rejections = [
-        e for e in log.by["on_candidate_rejected"] if "Duplicate of another candidate" in e["reason"]
-    ]
+    dup_rejections = [e for e in log.by["on_candidate_rejected"] if "Duplicate of another candidate" in e["reason"]]
     assert dup_rejections, "expected duplicate-rejection events for identical children"
 
 
