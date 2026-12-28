@@ -345,6 +345,42 @@ def test_explicit_optimize_anything_config_returns_unified_gepa_result():
     assert isinstance(result.to_dict(), dict)
 
 
+@pytest.mark.parametrize(
+    ("evaluator", "held_out_score"),
+    [
+        pytest.param(lambda candidate, *, example: example, 0.25, id="keyword-only-example"),
+        pytest.param(lambda candidate, **kwargs: kwargs["example"], 0.25, id="example-via-kwargs"),
+        pytest.param(lambda candidate, opt_state=None, example=None: example, 0.25, id="opt-state-before-example"),
+        pytest.param(lambda candidate: 0.75, 0.75, id="candidate-only"),
+        pytest.param(lambda candidate, sample, /: sample, 0.25, id="positional-example"),
+        pytest.param(lambda candidate, sample, example=None: sample, 0.25, id="required-positional-input"),
+    ],
+)
+def test_explicit_config_preserves_evaluator_signature(tmp_path, evaluator, held_out_score):
+    from gepa.optimize_anything import optimize_anything
+
+    result = optimize_anything(
+        seed_candidate="seed",
+        evaluator=evaluator,
+        dataset=[0.5],
+        valset=[0.75],
+        test_set=[0.25],
+        config=OptimizeAnythingConfig(
+            engine="gepa",
+            max_evals=1,
+            engine_config={
+                "engine": {"run_dir": str(tmp_path / "run"), "max_metric_calls": 1},
+                "reflection": {"reflection_lm": _FakeLM()},
+            },
+        ),
+    )
+
+    assert result.best_score == 0.75
+    assert result.total_evals == 1
+    assert result.metadata["baseline_test_score"] == held_out_score
+    assert result.metadata["test_score"] == held_out_score
+
+
 def test_non_gepa_engine_returns_single_candidate_gepa_result(monkeypatch):
     """A generic engine (no candidate pool stashed) is projected onto a
     single-candidate GEPAResult: lean core populated from its Result, eval log
