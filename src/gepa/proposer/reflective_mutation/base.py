@@ -79,16 +79,16 @@ class Signature:
 
     @classmethod
     def _has_legacy_hook(cls, name: str) -> bool:
-        """Check the resolved hook's owner, including inherited overrides."""
+        """The nearest definition wins, with the hook winning a same-class tie."""
         for base in cls.__mro__:
             if name in base.__dict__:
                 return base is not Signature
+            if "adapter" in base.__dict__:
+                return False
         return False
 
     @classmethod
     def _render(cls, input_dict: Mapping[str, Any]) -> str | list[dict[str, Any]]:
-        # A legacy override, including an inherited one, wins. This makes adapters an
-        # additive seam rather than a breaking change for existing subclasses.
         if cls.adapter is None or cls._has_legacy_hook("prompt_renderer"):
             return cls.prompt_renderer(input_dict)
         return cls.adapter.format(cls, input_dict)

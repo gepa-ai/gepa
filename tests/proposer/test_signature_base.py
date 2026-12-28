@@ -202,3 +202,46 @@ class TestSignatureRun:
             assert raw_output == "result"
         else:
             assert ChildProposal.run(lambda prompt: " result ", inputs) == {"new_instruction": "custom: result"}
+
+    @pytest.mark.parametrize("parent", [InstructionProposalSignature, MockSignature])
+    def test_subclass_adapter_takes_precedence_over_inherited_hooks(self, parent):
+        class Adapter:
+            def format(self, signature, input_dict):
+                return f"{signature.__name__}: {input_dict['current_instruction_doc']}"
+
+            def parse(self, signature, lm_out):
+                return SignatureParseResult.success({"new_instruction": f"adapted: {lm_out}"})
+
+        class Adapted(parent):
+            adapter = Adapter()
+
+        class Child(Adapted):
+            pass
+
+        inputs = {"current_instruction_doc": "seed", "dataset_with_feedback": []}
+        assert Adapted.run_with_metadata(lambda prompt: " result ", inputs) == (
+            {"new_instruction": "adapted: result"},
+            "Adapted: seed",
+            "result",
+        )
+        assert Child.run(lambda prompt: prompt, inputs) == {"new_instruction": "adapted: Child: seed"}
+
+    def test_subclass_can_override_only_one_side_of_its_adapter(self):
+        class Adapter:
+            def format(self, signature, input_dict):
+                raise AssertionError("the renderer on the same class should win")
+
+            def parse(self, signature, lm_out):
+                return SignatureParseResult.success({"adapted": lm_out})
+
+        class Adapted(MockSignature):
+            adapter = Adapter()
+
+            @classmethod
+            def prompt_renderer(cls, input_dict):
+                return "custom prompt"
+
+        class Child(Adapted):
+            pass
+
+        assert Child.run(lambda prompt: prompt, {}) == {"adapted": "custom prompt"}
