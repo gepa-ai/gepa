@@ -50,6 +50,19 @@ class TestRAGEvaluationMetrics:
         assert result["retrieval_recall"] == 1.0  # 2 retrieved out of 2 relevant
         assert result["retrieval_mrr"] == 1.0  # First doc is relevant
 
+    @pytest.mark.parametrize("metadata", [{"doc_id": 0, "id": "other"}, {"id": 0}])
+    def test_retrieval_keeps_numeric_zero_ids(self, metrics, metadata):
+        documents = [{"metadata": metadata}, {"metadata": {"doc_id": "second"}}]
+        result = metrics.evaluate_retrieval(documents, ["0"])
+        assert result["retrieval_precision"] == 0.5
+        assert result["retrieval_recall"] == 1.0
+        assert result["retrieval_mrr"] == 1.0
+
+    def test_retrieval_mrr_uses_original_rank(self, metrics):
+        documents = [{"metadata": {}}, {"metadata": {"doc_id": "", "id": "hit"}}]
+        result = metrics.evaluate_retrieval(documents, ["hit"])
+        assert result["retrieval_mrr"] == 0.5
+
     def test_evaluate_retrieval_no_relevant(self, metrics):
         """Test retrieval evaluation with no relevant documents."""
         retrieved_docs = [{"metadata": {"doc_id": "doc1"}}, {"metadata": {"doc_id": "doc2"}}]
