@@ -15,8 +15,7 @@ It uses [SWE-smith](https://swesmith.com) for task generation and GEPA's `optimi
 ## Installation
 
 ```bash
-pip install gepa[gskill]
-pip install mini-swe-agent swebench
+pip install "gepa[gskill]" "mini-swe-agent==1.17.5" "swebench==4.1.0"
 ```
 
 Set up API keys and Docker:
@@ -38,8 +37,8 @@ python -m swesmith.build_repo.download_images
 Run a quick validation to make sure everything is wired up:
 
 ```bash
-python -m gepa.gskill.train_optimize_anything \
-  --smoke-test --model "gpt-5-mini"
+python -m gepa.gskill.gskill.train_optimize_anything \
+  --smoke-test --model "openai/gpt-6.1-terra"
 ```
 
 This runs 3 training tasks with a small budget so you can verify Docker, API keys, and the pipeline work end to end.
@@ -47,10 +46,10 @@ This runs 3 training tasks with a small budget so you can verify Docker, API key
 ### Full Run
 
 ```bash
-python -m gepa.gskill.train_optimize_anything \
+python -m gepa.gskill.gskill.train_optimize_anything \
   --repo pygments__pygments \
   --train-size 200 --val-size 50 --test-size 100 \
-  --model gpt-5-mini --reflection-model gpt-6.1-sol \
+  --model openai/gpt-6.1-terra --reflection-model openai/gpt-6.1-sol \
   --workers 6 --max-metric-calls 600 \
   --proposer loop --wandb
 ```
@@ -60,7 +59,7 @@ python -m gepa.gskill.train_optimize_anything \
 If a run gets interrupted, resume from its saved state:
 
 ```bash
-python -m gepa.gskill.train_optimize_anything \
+python -m gepa.gskill.gskill.train_optimize_anything \
   --resume gepa_results/logs/run_XXXXXXXX
 ```
 
@@ -71,7 +70,7 @@ The repo and seed are loaded from the previous run's config to keep data splits 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--repo` | `pygments__pygments` | Target repository in SWE-smith |
-| `--model` | `gpt-5-mini` | Agent model (runs inside Docker) |
+| `--model` | `openai/gpt-6.1-terra` | Agent model (runs inside Docker) |
 | `--reflection-model` | `gpt-5.2-pro` | Model for reflection and skill proposal |
 | `--workers` | 6 | Number of parallel Docker containers |
 | `--max-metric-calls` | 600 | Total rollout budget |
@@ -205,7 +204,7 @@ def create_fitness_fn(model_name: str, n_workers: int):
     return fitness_fn
 
 # Use it
-fitness_fn = create_fitness_fn("gpt-5-mini", n_workers=6)
+fitness_fn = create_fitness_fn("openai/gpt-6.1-terra", n_workers=6)
 
 result = optimize_anything(
     seed_candidate={"skills": ""},
@@ -227,7 +226,7 @@ By default, GEPA uses its built-in reflection to propose improved skills. gskill
 The `batch` proposer (default) sends all evaluation results to the reflection model at once:
 
 ```bash
-python -m gepa.gskill.train_optimize_anything --proposer batch
+python -m gepa.gskill.gskill.train_optimize_anything --proposer batch
 ```
 
 ### Loop Proposer
@@ -235,7 +234,7 @@ python -m gepa.gskill.train_optimize_anything --proposer batch
 The `loop` proposer processes each evaluation result one at a time, then merges the intermediate skills into a final set:
 
 ```bash
-python -m gepa.gskill.train_optimize_anything --proposer loop
+python -m gepa.gskill.gskill.train_optimize_anything --proposer loop
 ```
 
 This tends to produce more detailed skills since the reflection model focuses on one failure at a time, but it uses more LLM calls.

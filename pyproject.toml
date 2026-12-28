@@ -107,6 +107,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 gepa = ["py.typed"]
+"gepa.gskill.gskill" = ["mini_swe_agent_config/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
