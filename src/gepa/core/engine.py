@@ -1132,8 +1132,9 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
                         ),
                     )
 
-        # Close progress bar if it exists
+        # The loop stops before the final batch (or just the seed) reaches the next progress update.
         if self.display_progress_bar and progress_bar is not None:
+            progress_bar.update(state.total_num_evals - last_pbar_val)
             progress_bar.close()
 
         self._sync_adapter_state_to_state(state)
