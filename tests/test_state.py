@@ -1002,6 +1002,53 @@ def test_resume_skips_seed_valset_evaluation(run_dir):
     assert second_run.num_full_val_evals == saved_state.num_full_ds_evals
 
 
+@pytest.mark.parametrize("cache_evaluation", [False, True])
+@pytest.mark.parametrize("dataset_change", ["replace", "reorder", "remove", "replace_after_append"])
+def test_resume_rejects_changed_positional_validation_examples(run_dir, cache_evaluation, dataset_change):
+    trainset = [{"id": 0, "difficulty": 2}]
+    valset = [{"id": 10, "difficulty": 2}, {"id": 11, "difficulty": 8}]
+    options = {
+        "seed_candidate": {"system_prompt": "weight=0"},
+        "trainset": trainset,
+        "reflection_lm": None,
+        "max_metric_calls": 0,
+        "cache_evaluation": cache_evaluation,
+    }
+    first = gepa.optimize(**options, valset=valset, adapter=_CountingAdapter(), run_dir=str(run_dir))
+    unchanged_adapter = _CountingAdapter()
+    unchanged = gepa.optimize(
+        **options,
+        valset=[dict(reversed(list(item.items()))) for item in valset],
+        adapter=unchanged_adapter,
+        run_dir=str(run_dir),
+    )
+    assert unchanged.val_subscores == first.val_subscores == [{0: 0.5, 1: 0.125}]
+    assert unchanged_adapter.evaluate_calls == 0
+
+    if dataset_change == "replace_after_append":
+        appended = [*valset, {"id": 12, "difficulty": 4}]
+        append_adapter = _CountingAdapter()
+        gepa.optimize(**options, valset=appended, adapter=append_adapter, run_dir=str(run_dir))
+        assert append_adapter.evaluate_calls == 0
+        changed = [*valset, {"id": 13, "difficulty": 6}]
+    elif dataset_change == "reorder":
+        changed = list(reversed(valset))
+    elif dataset_change == "remove":
+        changed = valset[:1]
+    else:
+        changed = [{"id": 12, "difficulty": 4}, valset[1]]
+    fresh = gepa.optimize(**options, valset=changed, adapter=_CountingAdapter())
+    assert fresh.val_subscores != first.val_subscores
+
+    checkpoint = run_dir / "gepa_state.bin"
+    previous = checkpoint.read_bytes()
+    changed_adapter = _CountingAdapter()
+    with pytest.raises(ValueError, match=r"Validation dataset .* changed"):
+        gepa.optimize(**options, valset=changed, adapter=changed_adapter, run_dir=str(run_dir))
+    assert changed_adapter.evaluate_calls == 0
+    assert checkpoint.read_bytes() == previous
+
+
 def test_resume_different_seed_is_full_eval_and_added(run_dir):
     """Resuming with a different seed_candidate full-evals it and adds it like an accepted proposal."""
     trainset = [{"id": i, "difficulty": i + 2} for i in range(3)]

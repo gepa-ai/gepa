@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from itertools import islice
 from typing import Any, Hashable, Protocol, Sequence, TypeVar, cast, runtime_checkable
 
 from gepa.core.adapter import DataInst
@@ -47,6 +50,16 @@ class MutableDataLoader(DataLoader[DataId, DataInst], Protocol):
         """Add items to the loader."""
 
 
+def _is_json_value(value: Any) -> bool:
+    if value is None or type(value) in (bool, int, float, str):
+        return True
+    if type(value) is list:
+        return all(_is_json_value(item) for item in value)
+    if type(value) is dict:
+        return all(type(key) is str and _is_json_value(item) for key, item in value.items())
+    return False
+
+
 class ListDataLoader(MutableDataLoader[int, DataInst]):
     """In-memory reference implementation backed by a list.
 
@@ -69,6 +82,20 @@ class ListDataLoader(MutableDataLoader[int, DataInst]):
 
     def add_items(self, items: Sequence[DataInst]) -> None:
         self.items.extend(items)
+
+    def checkpoint_digest(self, size: int) -> str | None:
+        """Identify ordered JSON examples without storing their contents in a checkpoint."""
+        digest = hashlib.sha256()
+        try:
+            for item in islice(self.items, size):
+                if not _is_json_value(item):
+                    return None
+                encoded = json.dumps(item, sort_keys=True, allow_nan=False, separators=(",", ":"))
+                digest.update(encoded.encode("ascii"))
+                digest.update(b"\n")
+        except (ValueError, RecursionError):
+            return None
+        return digest.hexdigest()
 
 
 def ensure_loader(data_or_loader: Sequence[DataInst] | DataLoader[DataId, DataInst]) -> DataLoader[DataId, DataInst]:

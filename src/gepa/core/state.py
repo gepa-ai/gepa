@@ -263,6 +263,7 @@ class GEPAState(Generic[RolloutOutput, DataId]):
     best_outputs_valset: dict[DataId, list[tuple[ProgramIdx, RolloutOutput]]] | None
 
     validation_schema_version: int
+    valset_checkpoint: tuple[int, str] | None = None
 
     # Optional evaluation cache for (candidate, example) pairs
     evaluation_cache: "EvaluationCache[RolloutOutput, DataId] | None"
