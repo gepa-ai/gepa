@@ -330,8 +330,9 @@ class EvalServer:
 
         Provide either ``example_ids`` or ``split`` (``"train"``/``"val"``/
         ``"all"``); ``example_ids`` takes precedence. The server holds no
-        ``test`` split, so ``"all"`` means train+val. For single-task tasks,
-        delegates to :meth:`evaluate`.
+        ``test`` split, so ``"all"`` means the union of train and val. Each
+        requested ID is evaluated once. For single-task tasks, delegates to
+        :meth:`evaluate`.
 
         Returns:
             (average_score, info_dict) with per-example scores and metadata.
@@ -347,17 +348,10 @@ class EvalServer:
                 "_budget": self.budget.status(),
             }
 
-        examples: list[tuple[str, Any]] = []
-        if example_ids is not None:
-            for eid in example_ids:
-                if eid in self._examples:
-                    examples.append((eid, self._examples[eid]))
-        elif split is not None:
-            splits = ("train", "val") if split == "all" else (split,)
-            for s in splits:
-                examples.extend(self.iter_split(s))
-        elif self.task.train_set:
-            examples.extend(self.iter_split("train"))
+        if example_ids is None:
+            split = "train" if split is None else split
+            example_ids = self._agent_visible_ids() if split == "all" else self._split_ids.get(split, [])
+        examples = [(eid, self._examples[eid]) for eid in dict.fromkeys(example_ids) if eid in self._examples]
 
         if not examples:
             score, info = self.evaluate(candidate)
@@ -658,8 +652,8 @@ class EvalServer:
             pass
 
     def _agent_visible_ids(self) -> list[str]:
-        """Train + val ids combined. Agents see one merged set; test is held outside the server."""
-        return list(self._split_ids["train"]) + list(self._split_ids["val"])
+        """Unique train and val IDs, in registration order."""
+        return list(self._examples)
 
     def _handle_evaluate(self, handler: BaseHTTPRequestHandler) -> None:
         body = self._read_body(handler)
