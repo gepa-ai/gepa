@@ -472,11 +472,16 @@ class OptimizeAnythingAdapter(GEPAAdapter):
         # function — still as ONE call.
         results: list[tuple[float, dict[str, Any]] | None] = [None] * len(pairs)
         miss_indices = list(range(len(pairs)))
+        cache_keys: list[tuple[str, str]] = []
         if self.cache_mode != "off":
             miss_indices = []
             with self._eval_cache_lock:
-                for idx, (cand, example) in enumerate(pairs):
-                    cached = self._eval_cache.get(self._cache_key(cand, example))
+                for candidate, batch in items:
+                    if batch:
+                        candidate_hash = self._candidate_hash(candidate)
+                        cache_keys.extend((candidate_hash, self._example_hash(example)) for example in batch)
+                for idx, key in enumerate(cache_keys):
+                    cached = self._eval_cache.get(key)
                     if cached is not None:
                         score, _output, side_info = cached
                         results[idx] = (score, side_info)
@@ -492,7 +497,7 @@ class OptimizeAnythingAdapter(GEPAAdapter):
                 unique_miss: list[int] = []
                 alias_of: dict[int, int] = {}
                 for idx in miss_indices:
-                    key = self._cache_key(*pairs[idx])
+                    key = cache_keys[idx]
                     if key in first_by_key:
                         alias_of[idx] = first_by_key[key]
                     else:
