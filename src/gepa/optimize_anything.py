@@ -548,13 +548,17 @@ def _score_test(
     """
     if not task.test_set or not candidate:
         return None
+    per_example: list[float] | None = None
     if server.batch_fn is not None:
         # Grouped test pass: the user's batch function gets all pairs in one call.
         try:
             per_example = [score for score, _info in server.batch_fn([(candidate, ex) for ex in task.test_set])]
         except Exception:
-            per_example = [0.0] * len(task.test_set)
-    else:
+            # A failed grouped call (a raise, or the wrong number of results)
+            # must not zero every example: score them one at a time below, so
+            # only the failing examples get 0.0 (as in evaluate_examples).
+            per_example = None
+    if per_example is None:
         per_example = []
         for ex in task.test_set:
             try:
