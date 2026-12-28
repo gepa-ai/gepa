@@ -35,7 +35,7 @@ Usage:
     python rag_optimization.py --vector-store qdrant --max-iterations 20
 
 Requirements:
-    Base: pip install gepa[rag]
+    Base: pip install gepa litellm tenacity
     ChromaDB: pip install chromadb
     LanceDB: pip install lancedb pyarrow sentence-transformers
     Milvus: pip install pymilvus sentence-transformers
@@ -49,22 +49,18 @@ Prerequisites:
 """
 
 import argparse
-import os
 import sys
 import tempfile
-import warnings
 from pathlib import Path
 from typing import Any
 
-# Suppress all warnings for clean output
-warnings.filterwarnings("ignore")
-os.environ["PYTHONWARNINGS"] = "ignore"
+if __name__ == "__main__":
+    # Allow running the script directly from a source checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
-
-import gepa  # noqa: E402
-from gepa.adapters.generic_rag_adapter import GenericRAGAdapter, RAGDataInst  # noqa: E402
+import gepa
+from gepa.adapters.generic_rag_adapter import GenericRAGAdapter, RAGDataInst
+from gepa.lm import LM
 
 # Vector store imports (lazy loaded)
 _vector_stores = {}
@@ -124,41 +120,28 @@ def get_install_command(store_name: str) -> str:
     return commands.get(store_name, "unknown")
 
 
-def create_llm_client(model_name: str):
-    """Create LLM client supporting both Ollama and cloud models."""
-    try:
-        import litellm
+def create_llm_client(model_name: str, *, max_tokens: int = 400) -> LM:
+    """Use per-call LiteLLM parameters without changing global provider settings."""
+    kwargs: dict[str, Any] = {}
+    if model_name.startswith(("ollama/", "ollama_chat/")):
+        kwargs["timeout"] = 300 if max_tokens > 400 else 120
+        if model_name.split("/", 1)[1].startswith("qwen3"):
+            # Otherwise the entire answer budget can go to hidden reasoning.
+            kwargs["reasoning_effort"] = "none"
+    return LM(model_name, max_tokens=max_tokens, **kwargs)
 
-        litellm.drop_params = True
-        litellm.set_verbose = False
-    except ImportError:
-        raise ImportError("LiteLLM is required. Install with: pip install litellm")
 
-    def llm_client(messages_or_prompt, **kwargs):
-        try:
-            # Handle both string prompts and message lists
-            if isinstance(messages_or_prompt, str):
-                messages = [{"role": "user", "content": messages_or_prompt}]
-            else:
-                messages = messages_or_prompt
+def create_reflection_lm(model_name: str, max_tokens: int):
+    """Give proposals their own budget and reject missing or incomplete instructions."""
+    lm = create_llm_client(model_name, max_tokens=max_tokens)
 
-            params = {
-                "model": model_name,
-                "messages": messages,
-                "max_tokens": kwargs.get("max_tokens", 400),
-                "temperature": kwargs.get("temperature", 0.1),
-            }
+    def reflect(prompt):
+        response = lm(prompt).strip()
+        if not response or getattr(response, "finish_reason", None) in {"length", "max_tokens"}:
+            raise ValueError("Empty or truncated reflection. Increase --reflection-max-tokens.")
+        return response
 
-            if "ollama/" in model_name:
-                params["request_timeout"] = 120
-
-            response = litellm.completion(**params)
-            return response.choices[0].message.content.strip()
-
-        except Exception as e:
-            return f"Error: Unable to generate response ({e})"
-
-    return llm_client
+    return reflect
 
 
 def create_embedding_function():
@@ -685,6 +668,12 @@ Supported Vector Stores:
         default=5,
         help="GEPA optimization iterations (default: 5, use 0 to skip optimization)",
     )
+    parser.add_argument(
+        "--reflection-max-tokens",
+        type=int,
+        default=1600,
+        help="Output token budget per reflection, separate from the 400-token answer budget (default: 1600)",
+    )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose output")
 
     return parser.parse_args()
@@ -718,10 +707,9 @@ def main():
 
         # Test LLM
         test_response = llm_client([{"role": "user", "content": "Say 'OK' only."}])
-        if "Error:" not in test_response:
-            print(f"   ✅ LLM connected: {test_response[:30]}...")
-        else:
-            print(f"   ⚠️ LLM issue: {test_response}")
+        if not test_response.strip():
+            raise ValueError("The task model returned no text during the connection test.")
+        print(f"   ✅ LLM connected: {test_response[:30]}...")
 
         # Step 4: Initialize RAG adapter
         print("\n4️⃣ Initializing GenericRAGAdapter...")
@@ -765,7 +753,7 @@ def main():
                 trainset=train_data,
                 valset=val_data,
                 adapter=rag_adapter,
-                reflection_lm=llm_client,
+                reflection_lm=create_reflection_lm(args.model, args.reflection_max_tokens),
                 max_metric_calls=args.max_iterations,
             )
 

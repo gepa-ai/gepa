@@ -29,11 +29,11 @@ cd src/gepa/examples/rag_adapter
 pip install -r requirements-rag.txt
 
 # Option B: Install specific vector store dependencies
-pip install litellm chromadb                    # For ChromaDB
-pip install litellm weaviate-client             # For Weaviate  
-pip install litellm lancedb pyarrow             # For LanceDB
-pip install litellm pymilvus                    # For Milvus
-pip install litellm qdrant-client               # For Qdrant
+pip install litellm tenacity chromadb                    # For ChromaDB
+pip install litellm tenacity weaviate-client             # For Weaviate
+pip install litellm tenacity lancedb pyarrow             # For LanceDB
+pip install litellm tenacity pymilvus                    # For Milvus
+pip install litellm tenacity qdrant-client               # For Qdrant
 
 # Setup local Ollama models for examples
 ollama pull qwen3:8b          # Default for ChromaDB/Weaviate/Qdrant
@@ -309,7 +309,7 @@ adapter = GenericRAGAdapter(
 # Anthropic models
 adapter = GenericRAGAdapter(
     vector_store=vector_store,
-    llm_model="claude-sonnet-5-5",  # Requires ANTHROPIC_API_KEY
+    llm_model="anthropic/claude-sonnet-5-5",  # Requires ANTHROPIC_API_KEY
     rag_config=config
 )
 

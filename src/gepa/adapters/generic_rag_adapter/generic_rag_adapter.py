@@ -7,6 +7,7 @@ from gepa.adapters.generic_rag_adapter.evaluation_metrics import RAGEvaluationMe
 from gepa.adapters.generic_rag_adapter.rag_pipeline import RAGPipeline
 from gepa.adapters.generic_rag_adapter.vector_store_interface import VectorStoreInterface
 from gepa.core.adapter import EvaluationBatch, GEPAAdapter
+from gepa.lm import LM
 
 
 class RAGDataInst(TypedDict):
@@ -194,7 +195,7 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
         self.vector_store = vector_store
         self.rag_pipeline = RAGPipeline(
             vector_store=vector_store,
-            llm_client=llm_model,
+            llm_client=LM(llm_model) if isinstance(llm_model, str) else llm_model,
             embedding_model=embedding_model,
             embedding_function=embedding_function,
         )
@@ -265,6 +266,11 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
                 rag_result = self.rag_pipeline.execute_rag(
                     query=data_inst["query"], prompts=candidate, config=self.config
                 )
+
+                # The standalone pipeline returns diagnostics even if generation fails.
+                # Apply failure_score instead of awarding retrieval credit for an error.
+                if "generation_error" in rag_result["metadata"]:
+                    raise RuntimeError(rag_result["metadata"]["generation_error"])
 
                 # Evaluate retrieval quality
                 retrieval_metrics = self.evaluator.evaluate_retrieval(
