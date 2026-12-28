@@ -34,10 +34,10 @@ adapter = MCPAdapter(
 
 ## Installation
 
-Install the MCP Python SDK:
+The local server example imports FastMCP from the MCP Python SDK v1.
 
 ```bash
-pip install mcp
+pip install "mcp<2"
 ```
 
 ## Quick Start
@@ -80,7 +80,7 @@ result = gepa.optimize(
     trainset=dataset[:20],
     valset=dataset[20:],
     adapter=adapter,
-    reflection_lm="ollama/qwen3.5:9b",  # Larger local model for reflection replace with our choice 
+    reflection_lm="ollama/qwen3.5:9b",
     max_metric_calls=150,
 )
 
@@ -113,7 +113,7 @@ result = gepa.optimize(
     trainset=dataset[:20],
     valset=dataset[20:],
     adapter=adapter,
-    reflection_lm="openai/gpt-6.1-sol",  # OpenAI for reflection, replace with yout model choice 
+    reflection_lm="openai/gpt-6.1-sol",  # OpenAI for reflection, replace with your model choice
     max_metric_calls=150,
 )
 ```

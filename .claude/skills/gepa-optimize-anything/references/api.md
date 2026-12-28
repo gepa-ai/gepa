@@ -169,9 +169,10 @@ optimizer, not as the optimizer. Stops on budget exhaustion, `stop_at_score`, or
 
 ## Proposer LM (not limited to LiteLLM)
 `reflection.reflection_lm` (gepa) accepts either:
-- a **model-id string** resolved through LiteLLM (`"openai/gpt-5.1"` — the default —
-  `"anthropic/claude-sonnet-5-5"`, a Bedrock inference-profile ARN, …); set the provider's
-  credentials, and pass litellm kwargs via `reflection.reflection_lm_kwargs`; or
+- a **model-id string** resolved through LiteLLM. The default `"openai/gpt-5.1"` uses
+  `OPENAI_API_KEY`. For Claude, use `"anthropic/claude-sonnet-5-5"` with `ANTHROPIC_API_KEY`
+  or `"bedrock/us.anthropic.claude-sonnet-5-5"` with AWS credentials and US model access.
+  Pass LiteLLM options through `reflection.reflection_lm_kwargs`.
 - **any object/callable implementing GEPA's LM protocol** — `__call__(prompt) -> str` (a
   `str`-or-messages prompt in, completion text out). This is how you plug a **self-hosted or custom
   inference engine** (vLLM, a local server, your own client) instead of LiteLLM.

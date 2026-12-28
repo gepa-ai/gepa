@@ -28,10 +28,14 @@ uv pip install datasets matplotlib scikit-learn python-dotenv
 ```
 
 ```bash
-export OPENAI_API_KEY=...
-export OPENAI_API_BASE=...   # if using a proxy/gateway
-PYTHONUNBUFFERED=1 uv run python -m examples.confidence_adapter.main
+export OPENAI_API_KEY=...      # task model
+export ANTHROPIC_API_KEY=...   # direct Claude reflection
+PYTHONUNBUFFERED=1 uv run --no-sync python -m examples.confidence_adapter.main
 ```
+
+To run reflection on Bedrock, keep the OpenAI key for the task model and set
+`GEPA_REFLECTION_LM=bedrock/us.anthropic.claude-sonnet-5-5` with AWS credentials,
+a US region and access to that profile. This route does not require a direct Anthropic key.
 
 The script runs end-to-end (~2–3 hours with API calls) and writes all outputs to `outputs/`.
 

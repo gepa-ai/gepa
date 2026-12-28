@@ -51,11 +51,16 @@ print(f"Total cost: ${lm.total_cost:.4f}")
 
 | LM type | `total_cost` | `total_tokens_in` | `total_tokens_out` |
 |---|---|---|---|
-| String model name (e.g. `"openai/gpt-6.1-sol"`) | Exact via `litellm.completion_cost` | Exact from API usage | Exact from API usage |
-| `LM` instance passed directly | Exact | Exact | Exact |
+| String model name (e.g. `"openai/gpt-6.1-sol"`) | Calculated by `litellm.completion_cost` | Exact from API usage | Exact from API usage |
+| `LM` instance passed directly | Calculated by `litellm.completion_cost` | Exact from API usage | Exact from API usage |
 | Plain callable (e.g. `lambda p: ...`) | `0.0` | Estimated (~4 chars/token) | Estimated (~4 chars/token) |
 
 When you pass a string model name, GEPA creates an `LM` instance internally. When you pass a plain callable, GEPA wraps it in a `TrackingLM` that estimates tokens from string length. In both cases, the tracking attributes are available on the object GEPA actually uses.
+
+!!! warning "Check pricing data before relying on a cost budget"
+    If LiteLLM lacks pricing for a model, GEPA can record `0.0` even when the API reports token usage.
+    This can happen with a new model and an older bundled price list. Check the cost of a small call
+    before starting a run, and set an independent limit such as `max_metric_calls`.
 
 !!! tip "Keep a reference to the LM"
     If you pass a string like `reflection_lm="openai/gpt-6.1-sol"`, GEPA creates the `LM` internally and you won't have a reference to read cost from. To access cost after optimization, create the `LM` yourself and pass the instance.

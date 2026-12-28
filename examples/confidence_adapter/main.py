@@ -17,6 +17,9 @@
 #   OPENAI_API_KEY    — for the task model (gpt-4.1-mini)
 #   ANTHROPIC_API_KEY — for the reflection model (claude-sonnet-5-5)
 #
+# To use US Bedrock for reflection, set GEPA_REFLECTION_LM to
+# bedrock/us.anthropic.claude-sonnet-5-5 and configure AWS credentials and region.
+#
 # If you use an OpenAI-compatible proxy that routes all models (including
 # Anthropic) through a single endpoint, set OPENAI_API_BASE and change
 # USE_LITELLM_PROXY to True below.  With a proxy you only need
@@ -54,7 +57,7 @@ random.seed(SEED)
 np.random.seed(SEED)
 
 TASK_MODEL = "openai/gpt-4.1-mini"
-REFLECTION_MODEL = "anthropic/claude-sonnet-5-5"
+REFLECTION_MODEL = os.getenv("GEPA_REFLECTION_LM", "anthropic/claude-sonnet-5-5")
 
 # Set to True if you use an OpenAI-compatible proxy (e.g. LiteLLM gateway)
 # that routes all models — including Anthropic — through OPENAI_API_BASE.
@@ -134,7 +137,7 @@ def make_evaluator():
 # GEPA uses this to analyze errors and propose improved prompts.
 
 _THINKING_PAYLOADS = [
-    ("no_thinking", None),
+    ("provider_default", None),
     ("thinking_disabled", {"thinking": {"type": "disabled"}}),
     ("thinking_enabled", {"thinking": {"type": "enabled", "budget_tokens": 1024}}),
 ]
@@ -144,16 +147,25 @@ print("\n--- Failfast: testing reflection model ---")
 _WORKING_THINKING_PAYLOAD = None
 for _name, _extra in _THINKING_PAYLOADS:
     _kwargs = {"model": REFLECTION_MODEL, "messages": [{"role": "user", "content": "Say OK."}],
-               "max_tokens": 16, **PROVIDER_KWARGS}
+               "max_tokens": 2048, **PROVIDER_KWARGS}
     if _extra is not None:
         _kwargs["extra_body"] = _extra
     try:
         _r = litellm.completion(**_kwargs)
-        print(f"  Reflection model OK ({_name}): {_r.choices[0].message.content[:40]}")
-        _WORKING_THINKING_PAYLOAD = _extra
-        break
     except Exception as _e:
         print(f"  {_name} failed: {str(_e).splitlines()[0][:100]}")
+        continue
+
+    # A reasoning-only response still confirms the provider accepted the payload.
+    _choice = _r.choices[0]
+    if _choice.finish_reason in {"length", "max_tokens"}:
+        print(f"  Reflection model reachable ({_name}), probe reached its token limit.")
+    elif not (_choice.message.content or "").strip():
+        raise RuntimeError("Reflection model returned no text. Check the response format and reasoning budget.")
+    else:
+        print(f"  Reflection model OK ({_name}): {_choice.message.content[:40]}")
+    _WORKING_THINKING_PAYLOAD = _extra
+    break
 else:
     raise RuntimeError("Reflection model unreachable — fix API keys / proxy config before continuing.")
 
