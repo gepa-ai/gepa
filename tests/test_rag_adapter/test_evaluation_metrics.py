@@ -198,6 +198,34 @@ class TestRAGEvaluationMetrics:
         expected_f1 = 2 / 3
         assert abs(f1 - expected_f1) < 1e-6
 
+    @pytest.mark.parametrize(
+        ("prediction", "ground_truth", "expected"),
+        [
+            ("New York New York New York", "New York", 0.5),
+            ("very cold", "very very cold", 0.8),
+            ("Paris Paris London", "Paris London London", 2 / 3),
+            ("very very cold", "VERY, very cold!", 1.0),
+        ],
+    )
+    def test_token_f1_respects_token_occurrences(self, metrics, prediction, ground_truth, expected):
+        """Each repeated token must match a separate occurrence in the reference."""
+        result = metrics.evaluate_generation(prediction, ground_truth, context=ground_truth)
+        assert result["token_f1"] == pytest.approx(expected)
+
+    def test_combined_rag_score_penalizes_repeated_answer(self, metrics):
+        """A repetitive answer should not win solely by repeating reference words."""
+        ground_truth = "New York"
+        context = "New York, New York City, is a metropolis."
+        retrieval = {"retrieval_f1": 1.0}
+        repetitive = metrics.evaluate_generation("New York New York New York", ground_truth, context)
+        concise = metrics.evaluate_generation("New York City", ground_truth, context)
+
+        # Both answers are equally grounded; the token overlap distinguishes them.
+        assert repetitive["answer_relevance"] == concise["answer_relevance"] == 1.0
+        assert repetitive["faithfulness"] == concise["faithfulness"] == 1.0
+        assert metrics.combined_rag_score(retrieval, repetitive) == pytest.approx(0.86)
+        assert metrics.combined_rag_score(retrieval, concise) == pytest.approx(0.944)
+
     def test_token_f1_no_overlap(self, metrics):
         """Test token F1 with no token overlap."""
         f1 = metrics._token_f1("python programming", "java development")

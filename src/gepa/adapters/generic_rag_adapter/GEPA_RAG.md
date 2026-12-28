@@ -470,7 +470,7 @@ Rank these documents by relevance (most relevant first):
 ### Generation Quality Metrics
 
 - **Exact Match**: Whether generated answer exactly matches ground truth
-- **Token F1**: F1 score based on token overlap with ground truth
+- **Token F1**: F1 score based on token occurrence overlap with ground truth; repeated tokens match only up to their reference counts.
 - **BLEU Score**: N-gram overlap similarity measure
 - **Answer Relevance**: How well the answer relates to retrieved context
 - **Faithfulness**: How well the answer is supported by the context
