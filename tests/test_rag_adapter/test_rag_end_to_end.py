@@ -556,7 +556,7 @@ def test_rag_adapter_basic_functionality(mock_chromadb_store):
 
     with patch("litellm.completion") as mock_litellm:
         # Setup simple mock response
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[
@@ -577,6 +577,7 @@ def test_rag_adapter_basic_functionality(mock_chromadb_store):
         candidate = {"answer_generation": "Answer: {query}"}
         result = adapter.evaluate([example], candidate)
 
+        assert result.outputs[0]["final_answer"] == mock_response.choices[0].message.content
         # Basic assertions
         assert len(result.scores) == 1
         assert isinstance(result.scores[0], float)

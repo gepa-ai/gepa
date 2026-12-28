@@ -114,7 +114,7 @@ class TestGenericRAGAdapter:
     def test_evaluate_single_example(self, mock_litellm, mock_vector_store, sample_rag_config, sample_training_data):
         """Test evaluating a single example."""
         # Mock the litellm response
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Machine learning is a subset of AI."
@@ -134,13 +134,16 @@ class TestGenericRAGAdapter:
         assert isinstance(result, EvaluationBatch)
         assert len(result.scores) == 1
         assert len(result.outputs) == 1
+        mock_litellm.assert_called_once()
+        assert mock_litellm.call_args.kwargs["model"] == "gpt-4o-mini"
+        assert result.outputs[0]["final_answer"] == example["ground_truth_answer"]
         assert isinstance(result.scores[0], float)
         assert 0 <= result.scores[0] <= 1
 
     @patch("litellm.completion")
     def test_evaluate_batch(self, mock_litellm, mock_vector_store, sample_rag_config, sample_training_data):
         """Test evaluating a batch of examples."""
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Test answer"
@@ -166,7 +169,7 @@ class TestGenericRAGAdapter:
         self, mock_litellm, mock_vector_store, sample_rag_config, sample_training_data
     ):
         """Test evaluation with trajectory capture enabled."""
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Test answer"
@@ -197,7 +200,7 @@ class TestGenericRAGAdapter:
     @patch("litellm.completion")
     def test_score_computation_with_weights(self, mock_litellm, mock_vector_store):
         """Test that score computation properly applies retrieval and generation weights."""
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Machine learning is AI."
@@ -222,7 +225,7 @@ class TestGenericRAGAdapter:
     @patch("litellm.completion")
     def test_different_retrieval_strategies(self, mock_litellm, mock_vector_store):
         """Test adapter with different retrieval strategies."""
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Test response"
@@ -249,7 +252,7 @@ class TestGenericRAGAdapter:
     @patch("litellm.completion")
     def test_make_reflective_dataset(self, mock_litellm, mock_vector_store, sample_rag_config, sample_training_data):
         """Test reflective dataset generation."""
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Test answer"
@@ -285,7 +288,7 @@ class TestGenericRAGAdapter:
         mock_litellm.side_effect = Exception("LLM Error")
 
         adapter = GenericRAGAdapter(
-            vector_store=mock_vector_store, llm_model="gpt-4o-mini", rag_config=sample_rag_config
+            vector_store=mock_vector_store, llm_model="gpt-4o-mini", rag_config=sample_rag_config, failure_score=-1.0
         )
 
         example = RAGDataInst(
@@ -297,15 +300,21 @@ class TestGenericRAGAdapter:
         result = adapter.evaluate([example], candidate)
 
         assert isinstance(result, EvaluationBatch)
-        assert len(result.scores) == 1
-        # The adapter may not use the exact failure score if partial success occurs
-        assert isinstance(result.scores[0], float)
-        assert 0 <= result.scores[0] <= 1
+        assert result.scores == [-1.0]
+        assert "LLM Error" in result.outputs[0]["final_answer"]
+
+    def test_empty_callable_answer_gets_no_retrieval_credit(self, mock_vector_store, sample_training_data):
+        client = Mock(return_value="  ")
+        adapter = GenericRAGAdapter(vector_store=mock_vector_store, llm_model=client)
+        result = adapter.evaluate(sample_training_data[:1], {"answer_generation": "Answer from context."})
+        client.assert_called_once()
+        assert result.scores == [adapter.failure_score]
+        assert "empty answer" in result.outputs[0]["final_answer"]
 
     @patch("litellm.completion")
     def test_prompt_template_variations(self, mock_litellm, mock_vector_store, sample_rag_config):
         """Test adapter with various prompt template formats."""
-        mock_response = Mock()
+        mock_response = Mock(usage=None)
         mock_response.choices = [Mock()]
         mock_response.choices[0].message = Mock()
         mock_response.choices[0].message.content = "Valid response"

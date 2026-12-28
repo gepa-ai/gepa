@@ -46,19 +46,19 @@ This guide demonstrates how to use GEPA's Generic RAG Adapter with the new **uni
 
    # Option B: Install specific vector store dependencies
    # ChromaDB (easiest to start with)
-   pip install litellm chromadb
+   pip install litellm tenacity chromadb
 
    # LanceDB (serverless, no Docker needed)  
-   pip install litellm lancedb pyarrow
+   pip install litellm tenacity lancedb pyarrow
 
    # Milvus (local Lite mode)
-   pip install litellm pymilvus
+   pip install litellm tenacity pymilvus
 
    # Qdrant (in-memory mode)
-   pip install litellm qdrant-client
+   pip install litellm tenacity qdrant-client
 
    # Weaviate (requires Docker)
-   pip install litellm weaviate-client
+   pip install litellm tenacity weaviate-client
    ```
 
    **Note:** Vector store dependencies are now separate from the core GEPA package and must be installed manually based on which vector stores you want to use. For specific version requirements, see `requirements-rag.txt`.
@@ -160,8 +160,11 @@ python rag_optimization.py --vector-store chromadb --model ollama/qwen3.5:9b
 # Use cloud models (requires API key)
 python rag_optimization.py --vector-store lancedb --model gpt-4o-mini --max-iterations 10
 
-# Use Anthropic models
-python rag_optimization.py --vector-store qdrant --model claude-haiku-5-5
+# Use Anthropic directly with ANTHROPIC_API_KEY
+python rag_optimization.py --vector-store qdrant --model anthropic/claude-haiku-5-5
+
+# Use AWS credentials with access to the US Bedrock inference profile
+python rag_optimization.py --vector-store qdrant --model bedrock/us.anthropic.claude-haiku-5-5
 ```
 
 
@@ -308,9 +311,13 @@ The unified `rag_optimization.py` script supports these arguments:
 |----------|---------|-------------|
 | `--vector-store` | `chromadb` | Choose vector store: `chromadb`, `lancedb`, `milvus`, `qdrant`, `weaviate` |
 | `--model` | `ollama/qwen3:8b` | LLM model to use for generation |
+| `--reflection-max-tokens` | `1600` | Output budget for each proposal. Task answers use a separate 400-token budget. |
 | `--embedding-model` | `ollama/nomic-embed-text:latest` | Embedding model for vector search |
 | `--max-iterations` | `5` | GEPA optimization iterations (use 0 to skip optimization) |
 | `--verbose` | `False` | Enable detailed logging and debugging |
+
+The model examples were tested with LiteLLM 1.103.2. For local Qwen3 models, the script disables thinking so the output budget goes to the answer or proposal.
+Increase `--reflection-max-tokens` if a proposal is cut off.
 
 ### Complete Help
 
@@ -337,7 +344,7 @@ python rag_optimization.py --help
 | `ollama/qwen3:8b` | Large | Medium | Excellent | Default for ChromaDB/Weaviate/Qdrant |
 | `ollama/qwen3.5:9b` | Large | Medium | Excellent | Newer, 256K context |
 | `gpt-4o-mini` | Cloud | Fast | Excellent | Production (cloud) |
-| `claude-haiku-5-5` | Cloud | Fast | Excellent | Production (cloud) |
+| `anthropic/claude-haiku-5-5` | Cloud | Fast | Excellent | Production (cloud) |
 
 ### Embedding Models
 
@@ -388,11 +395,11 @@ python rag_optimization.py --vector-store chromadb
 pip install -r requirements-rag.txt
 
 # Or install specific vector store dependencies:
-pip install litellm chromadb                    # For ChromaDB
-pip install litellm lancedb pyarrow             # For LanceDB
-pip install litellm pymilvus                    # For Milvus
-pip install litellm qdrant-client               # For Qdrant
-pip install litellm weaviate-client             # For Weaviate
+pip install litellm tenacity chromadb                    # For ChromaDB
+pip install litellm tenacity lancedb pyarrow             # For LanceDB
+pip install litellm tenacity pymilvus                    # For Milvus
+pip install litellm tenacity qdrant-client               # For Qdrant
+pip install litellm tenacity weaviate-client             # For Weaviate
 ```
 
 #### Ollama Issues
@@ -431,7 +438,7 @@ python -c "import lancedb; print('LanceDB installed')"
 python -c "import pyarrow; print('PyArrow installed')"
 
 # Install missing dependencies
-pip install litellm lancedb pyarrow
+pip install litellm tenacity lancedb pyarrow
 
 # Check sentence-transformers for embeddings
 python -c "import sentence_transformers; print('sentence-transformers installed')"
@@ -444,7 +451,7 @@ pip install sentence-transformers
 python -c "import pymilvus; print('PyMilvus installed')"
 
 # Install missing dependencies
-pip install litellm pymilvus
+pip install litellm tenacity pymilvus
 
 # Check if milvus_demo.db file exists
 ls -la milvus_demo.db
@@ -460,7 +467,7 @@ curl http://localhost:19530/health
 python -c "import qdrant_client; print('Qdrant client installed')"
 
 # Install missing dependencies
-pip install litellm qdrant-client
+pip install litellm tenacity qdrant-client
 
 # Test Qdrant server connection
 curl http://localhost:6333/health
@@ -492,15 +499,15 @@ python rag_optimization.py --vector-store chromadb --max-iterations 0
 
 # LanceDB - Check PyArrow installation
 python -c "import pyarrow; print('PyArrow OK')"
-pip install litellm lancedb pyarrow
+pip install litellm tenacity lancedb pyarrow
 
 # Milvus - Check PyMilvus installation
 python -c "import pymilvus; print('PyMilvus OK')"
-pip install litellm pymilvus
+pip install litellm tenacity pymilvus
 
 # Qdrant - Check client installation
 python -c "import qdrant_client; print('Qdrant client OK')"
-pip install litellm qdrant-client
+pip install litellm tenacity qdrant-client
 
 # Weaviate - Ensure Docker is running
 curl http://localhost:8080/v1/meta

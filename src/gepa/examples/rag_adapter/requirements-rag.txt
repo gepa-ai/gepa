@@ -1,8 +1,9 @@
 # RAG Adapter Dependencies
 # Install these dependencies based on which vector store you want to use
 
-# Common dependency for all vector stores
+# Common dependencies for the model examples
 litellm>=1.64.0
+tenacity>=8.0.0
 
 # ChromaDB vector store
 chromadb>=0.4.0
@@ -20,10 +21,5 @@ pymilvus>=2.6.0
 lancedb>=0.22.0
 pyarrow>=10.0.0
 
-# Installation examples:
-# For ChromaDB: pip install litellm>=1.64.0 chromadb>=0.4.0
-# For Weaviate: pip install litellm>=1.64.0 weaviate-client>=4.0.0  
-# For Qdrant: pip install litellm>=1.64.0 qdrant-client>=1.15.0
-# For Milvus: pip install litellm>=1.64.0 pymilvus>=2.6.0
-# For LanceDB: pip install litellm>=1.64.0 lancedb>=0.22.0 pyarrow>=10.0.0
-# For all: pip install -r requirements-rag.txt
+# For a single vector store, install litellm and tenacity with that store's dependencies.
+# To install all stores, run pip install -r requirements-rag.txt.
