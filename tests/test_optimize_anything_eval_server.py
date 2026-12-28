@@ -11,12 +11,35 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from gepa.oa.budget import BudgetTracker
+from gepa.oa.budget import BudgetExhausted, BudgetTracker
 from gepa.oa.eval_server import EvalServer
 from gepa.oa.task import Task
 
 
 class OptimizeAnythingEvalServerTests(unittest.TestCase):
+    def test_validate_requires_budget_for_the_whole_retry_after_batch_failure(self) -> None:
+        # Reading the directory fails the grouped call. Only the file can score on retry.
+        def score_files(pairs: list[tuple[str, Path]]) -> list[float]:
+            return [float(candidate in path.read_text(encoding="utf-8")) for candidate, path in pairs]
+
+        source = Path(__file__)
+        task = Task(name="find class", val_set=[source, source.parent])
+        for limit in (2, 3, 4):
+            with self.subTest(limit=limit):
+                budget = BudgetTracker(max_evals=limit)
+                server = EvalServer(task, None, budget, batch_evaluate=score_files)
+                try:
+                    if limit < 4:
+                        with self.assertRaises(BudgetExhausted):
+                            server.validate(type(self).__name__)
+                        self.assertEqual(budget.used, 2)
+                        self.assertEqual(server.progress_log, [])
+                    else:
+                        self.assertEqual(server.validate(type(self).__name__)["val_score"], 0.5)
+                        self.assertEqual(budget.used, 4)
+                finally:
+                    server.stop()
+
     def test_stop_releases_listener_while_http_evaluation_finishes(self) -> None:
         entered = threading.Event()
         release = threading.Event()

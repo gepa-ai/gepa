@@ -370,11 +370,14 @@ class EvalServer:
                 "_budget": self.budget.status(),
             }
 
-        if self.budget.remaining is not None and self.budget.remaining < len(examples):
-            raise BudgetExhausted(
-                f"Not enough budget to evaluate all examples: {self.budget.remaining} remaining, {len(examples)} needed"
-            )
+        def check_budget() -> None:
+            remaining = self.budget.remaining
+            if remaining is not None and remaining < len(examples):
+                raise BudgetExhausted(
+                    f"Not enough budget to evaluate all examples: {remaining} remaining, {len(examples)} needed"
+                )
 
+        check_budget()
         scores: dict[str, float] = {}
         infos: dict[str, dict[str, Any]] = {}
         errors: dict[str, str] = {}
@@ -388,11 +391,9 @@ class EvalServer:
             except BudgetExhausted:
                 raise
             except Exception:
-                # A failed grouped call must not zero the whole stage: fall
-                # through to per-pair evaluation so one bad pair costs one 0.0,
-                # matching the per-pair path's isolation. Both attempts consume
-                # budget — each was a real eval call.
-                pass
+                # The failed batch already spent one call per pair. Retry
+                # individually only if we can still score the whole split.
+                check_budget()
             else:
                 grouped_done = True
                 for (eid, _ex), (score, ex_info) in zip(examples, results, strict=True):
@@ -404,6 +405,8 @@ class EvalServer:
                 try:
                     score, info = self.evaluate(candidate, ex)
                     return (eid, score, info, None)
+                except BudgetExhausted:
+                    raise
                 except Exception as e:
                     return (eid, 0.0, None, str(e))
 
