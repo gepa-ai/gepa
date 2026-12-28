@@ -154,6 +154,8 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
         embedding_function=None,
         rag_config: dict[str, Any] | None = None,
         failure_score: float = 0.0,
+        *,
+        raise_on_error: bool = False,
     ):
         """
         Initialize the GenericRAGAdapter for RAG system optimization.
@@ -177,6 +179,7 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
                 - "hybrid_alpha": Semantic vs keyword balance for hybrid search (default: 0.5)
                 - "filters": Default metadata filters for retrieval
             failure_score: Score assigned when evaluation fails (default: 0.0)
+            raise_on_error: Propagate evaluation errors instead of assigning failure_score.
 
         Example:
             .. code-block:: python
@@ -202,6 +205,7 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
         self.evaluator = RAGEvaluationMetrics()
         self.config = rag_config or self._default_config()
         self.failure_score = failure_score
+        self.raise_on_error = raise_on_error
 
     def evaluate(
         self,
@@ -239,8 +243,8 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
             - trajectories: List of detailed execution traces (if capture_traces=True)
 
         Raises:
-            Exception: Individual example failures are caught and assigned failure_score.
-                Only systemic failures (e.g., vector store unavailable) raise exceptions.
+            Exception: Propagates evaluation errors when raise_on_error is enabled.
+                Otherwise, individual example failures receive failure_score.
 
         Example:
             .. code-block:: python
@@ -319,7 +323,8 @@ class GenericRAGAdapter(GEPAAdapter[RAGDataInst, RAGTrajectory, RAGOutput]):
                     trajectories.append(trajectory)
 
             except Exception as e:
-                # Handle individual example failure
+                if self.raise_on_error:
+                    raise
                 error_output = RAGOutput(
                     final_answer=f"Error: {e!s}", confidence_score=0.0, retrieved_docs=[], total_tokens=0
                 )
