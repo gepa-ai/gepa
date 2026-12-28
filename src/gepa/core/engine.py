@@ -1258,11 +1258,19 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
 
     def _log_candidate_tree(self, state: GEPAState[RolloutOutput, DataId]) -> None:
         """Generate and log the candidate tree visualization."""
+        tracker = self.experiment_tracker
+        if (
+            self.run_dir is None
+            and type(tracker) is ExperimentTracker
+            and not (tracker.use_wandb or tracker.use_mlflow)
+        ):
+            return
+
         try:
             from gepa.visualization import candidate_tree_html
 
             html_content = candidate_tree_html(state)
-            self.experiment_tracker.log_html(html_content, key="candidate_tree")
+            tracker.log_html(html_content, key="candidate_tree")
             if self.run_dir is not None:
                 tree_path = os.path.join(self.run_dir, "candidate_tree.html")
                 with open(tree_path, "w") as f:
