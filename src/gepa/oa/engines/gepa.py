@@ -12,6 +12,7 @@ budget, ``run_dir``, and its own callbacks/stoppers on top.
 from __future__ import annotations
 
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -87,10 +88,11 @@ class GepaEngine:
         # starts fresh (zero cost) — we don't support reusing a pre-spent one.
         cost_source = self._resolve_cost_source(gepa_config)
 
-        # Proposer-cost cap → EngineConfig.max_reflection_cost; core turns it
-        # into a MaxReflectionCostStopper bound to the effective cost source.
-        if self.max_token_cost is not None and gepa_config.engine.max_reflection_cost is None:
-            gepa_config.engine.max_reflection_cost = self.max_token_cost
+        # Both limits cover the same spend. Tighten the cap for this run
+        # without overwriting a caller's reusable EngineConfig.
+        cap = gepa_config.engine.max_reflection_cost
+        if self.max_token_cost is not None and (cap is None or self.max_token_cost < cap):
+            gepa_config.engine = replace(gepa_config.engine, max_reflection_cost=self.max_token_cost)
 
         # The optimize_anything eval server (server.evaluate) is our single
         # budget choke point — gepa.gepa_launcher's evaluator goes straight
