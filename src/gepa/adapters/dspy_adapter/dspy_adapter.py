@@ -276,7 +276,7 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
             # bootstrap_trace_data-like flow with trace capture
             from dspy.teleprompt import bootstrap_trace as bootstrap_trace_module
 
-            trajs = bootstrap_trace_module.bootstrap_trace_data(
+            captured = bootstrap_trace_module.bootstrap_trace_data(
                 program=program,
                 dataset=batch,
                 metric=self.metric_fn,
@@ -287,6 +287,14 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
                 format_failure_score=self.failure_score,
                 callback_metadata=callback_metadata,
             )
+            # DSPy omits traces for program failures. Retain their batch positions
+            # so scores and outputs stay attached to the examples that produced them.
+            trajs = [
+                {"example": example, "prediction": Prediction(), "trace": [], "example_ind": i, "score": None}
+                for i, example in enumerate(batch)
+            ]
+            for trace in captured:
+                trajs[trace["example_ind"]] = trace
             for t in trajs:
                 outputs.append(t["prediction"])
                 score_val, subscore_dict = self._extract_score_and_subscores(t.get("score"))
@@ -299,8 +307,6 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
                 devset=batch,
                 metric=self.metric_fn,
                 num_threads=self.num_threads,
-                return_all_scores=True,
-                return_outputs=True,
                 failure_score=self.failure_score,
                 provide_traceback=True,
                 max_errors=len(batch) * 100,
