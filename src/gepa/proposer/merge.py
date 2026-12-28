@@ -162,8 +162,8 @@ def sample_and_attempt_merge_programs_by_common_predictors(
 
         new_prog_desc: tuple[ProgramIdx, ...] = ()
 
-        pred_names = set(program_candidates[ancestor].keys())
-        assert pred_names == set(program_candidates[id1].keys()) == set(program_candidates[id2].keys()), (
+        pred_names = list(program_candidates[ancestor].keys())
+        assert set(pred_names) == set(program_candidates[id1].keys()) == set(program_candidates[id2].keys()), (
             "Predictors should be the same across all programs"
         )
         for pred_name in pred_names:
@@ -271,7 +271,7 @@ class MergeProposer(ProposeNewCandidate[DataId]):
         scores2: dict[DataId, float],
         num_subsample_ids: int = 5,
     ) -> list[DataId]:
-        common_ids = list(set(scores1.keys()) & set(scores2.keys()))
+        common_ids = [k for k in scores1 if k in scores2]
 
         p1 = [idx for idx in common_ids if scores1[idx] > scores2[idx]]
         p2 = [idx for idx in common_ids if scores2[idx] > scores1[idx]]

@@ -1,4 +1,9 @@
+import json
+import os
 import random
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +15,31 @@ from gepa.proposer.merge import (
     find_common_ancestor_pair,
     sample_and_attempt_merge_programs_by_common_predictors,
 )
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC_DIR = _REPO_ROOT / "src"
+
+
+def _run_with_hash_seeds(script: str) -> list[str]:
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{_SRC_DIR}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(_SRC_DIR)
+    outputs = []
+    for seed in (0, 1, 2, 3):
+        process_env = env.copy()
+        process_env["PYTHONHASHSEED"] = str(seed)
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT,
+            env=process_env,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        outputs.append(result.stdout.strip())
+    return outputs
 
 
 def test_does_triplet_have_desirable_predictors_true_when_descendants_diverge():
@@ -215,6 +245,71 @@ def test_sample_and_attempt_merge_combines_improvements_from_zero_score_ancestor
     )
 
     assert result == ({"planner": "better plan", "solver": "better solution"}, 1, 2, 0)
+
+
+def test_merge_predictor_selection_is_independent_of_python_hash_seed():
+    script = """
+import json
+import random
+
+from gepa.proposer.merge import sample_and_attempt_merge_programs_by_common_predictors
+
+program_candidates = [
+    {"a": "A0", "b": "B0", "c": "C0", "d": "D0", "e": "E0"},
+    {"a": "A1", "b": "B1", "c": "C1", "d": "D1", "e": "E0"},
+    {"a": "A2", "b": "B2", "c": "C2", "d": "D2", "e": "E2"},
+]
+merges_performed = ([], [])
+result = sample_and_attempt_merge_programs_by_common_predictors(
+    [0.1, 0.5, 0.5],
+    random.Random(1),
+    [1, 2],
+    merges_performed,
+    program_candidates,
+    [[None], [0], [0]],
+)
+assert result is not None
+new_program, id1, id2, ancestor = result
+print(json.dumps({"program": new_program, "ids": [id1, id2, ancestor], "merges": merges_performed}))
+"""
+
+    outputs = _run_with_hash_seeds(script)
+
+    assert len(set(outputs)) == 1
+    payload = json.loads(outputs[0])
+    assert payload["ids"] == [1, 2, 0]
+    assert set(payload["program"]) == {"a", "b", "c", "d", "e"}
+    assert payload["merges"][1]
+
+
+def test_merge_subsample_selection_is_independent_of_python_hash_seed():
+    script = """
+import json
+import random
+
+from gepa.proposer.merge import MergeProposer
+
+proposer = MergeProposer(
+    logger=None,
+    valset=None,
+    evaluator=None,
+    use_merge=True,
+    max_merge_invocations=5,
+    rng=random.Random(7),
+)
+ids = [f"ex_{index}" for index in range(30)]
+scores1 = {example_id: (index % 3) / 2 for index, example_id in enumerate(ids)}
+scores2 = {example_id: ((index + 1) % 3) / 2 for index, example_id in enumerate(ids)}
+print(json.dumps(proposer.select_eval_subsample_for_merged_program(scores1, scores2)))
+"""
+
+    outputs = _run_with_hash_seeds(script)
+
+    assert len(set(outputs)) == 1
+    selected_ids = json.loads(outputs[0])
+    assert len(selected_ids) == 5
+    assert len(set(selected_ids)) == 5
+    assert all(example_id.startswith("ex_") for example_id in selected_ids)
 
 
 @pytest.mark.parametrize("ancestor_scores", [[0.0, 0.0], [0.0, 0.1]])
