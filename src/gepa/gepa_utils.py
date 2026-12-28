@@ -78,17 +78,11 @@ def remove_dominated_programs(program_at_pareto_front_valset, scores=None):
                 remaining_counts[key] -= 1
 
     dominators = {p for p in programs if p not in dominated}
-    for front in program_at_pareto_front_valset.values():
-        if not front:
-            continue
-        assert any(p in front for p in dominators)
-
-    new_program_at_pareto_front_valset = {
-        val_id: {prog_idx for prog_idx in front if prog_idx in dominators}
-        for val_id, front in program_at_pareto_front_valset.items()
-    }
-    for val_id, front_new in new_program_at_pareto_front_valset.items():
-        assert front_new.issubset(program_at_pareto_front_valset[val_id])
+    new_program_at_pareto_front_valset = {}
+    for val_id, front in program_at_pareto_front_valset.items():
+        survivors = {prog_idx for prog_idx in front if prog_idx in dominators}
+        assert survivors or not front
+        new_program_at_pareto_front_valset[val_id] = survivors
 
     return new_program_at_pareto_front_valset
 
