@@ -9,10 +9,10 @@ This wraps the SWE harness logic into a simple fitness function that:
 import threading
 from typing import Any
 
-from gskill.swe_harness import SWEHarness
+from gepa.gskill.gskill.swe_harness import DEFAULT_TASK_MODEL, SWEHarness
 
 
-def create_swe_fitness_fn(model_name: str = "gpt-5-mini", n_workers: int = 6, config_path: str | None = None):
+def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int = 6, config_path: str | None = None):
     """Create a fitness function for SWE tasks with Docker containers.
 
     Args:

@@ -6,7 +6,7 @@ in two modes: (1) with learned skills, and (2) without skills (baseline).
 Only tasks with non-empty problem statements are evaluated.
 
 Usage:
-    python -m src.evaluate.mini_swe_agent \
+    python -m gepa.gskill.gskill.evaluate.mini_swe_agent \
         --config gepa_results/logs/run_blevesearch_20260131_131944_d7b877_final/config.json \
         --workers 16 \
         --limit 100
@@ -25,8 +25,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Import from existing modules - no duplication!
-from gskill.swe_harness import SWEHarness
-from gskill.train_optimize_anything import load_and_split_data
+from gepa.gskill.gskill.swe_harness import DEFAULT_TASK_MODEL, SWEHarness
+from gepa.gskill.gskill.train_optimize_anything import load_and_split_data
 
 
 def evaluate_single_task(
@@ -240,7 +240,7 @@ def main():
     val_size = config["val_size"]
     test_size = config["test_size"]
     seed = config["seed"]
-    model_name = args.model or config.get("model", "gpt-5-mini")
+    model_name = args.model or config.get("model", DEFAULT_TASK_MODEL)
 
     # Load best skills
     skills_path = config_path.parent / "prompts" / "best_skills.txt"

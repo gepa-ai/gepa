@@ -21,11 +21,12 @@ load_dotenv()
 import re
 
 from datasets import load_dataset
-from gskill.cost_tracker import reset_tracker
-from gskill.experiment_logger import ExperimentLogger, set_logger
-from gskill.swe_fitness_fn import create_swe_fitness_fn
 
 from gepa.gepa_launcher import EngineConfig, GEPAConfig, ReflectionConfig, TrackingConfig, optimize_anything
+from gepa.gskill.gskill.cost_tracker import reset_tracker
+from gepa.gskill.gskill.experiment_logger import ExperimentLogger, set_logger
+from gepa.gskill.gskill.swe_fitness_fn import create_swe_fitness_fn
+from gepa.gskill.gskill.swe_harness import DEFAULT_TASK_MODEL
 from gepa.utils.stop_condition import TimeoutStopCondition
 
 
@@ -464,7 +465,7 @@ def main():
     parser.add_argument("--val-size", type=int, default=50, help="Number of validation examples for Pareto selection")
     parser.add_argument("--test-size", type=int, default=100, help="Number of test examples for final evaluation")
     parser.add_argument(
-        "--model", type=str, default="gpt-5-mini", help="Agent model for running tasks (default: gpt-5-mini)"
+        "--model", type=str, default=DEFAULT_TASK_MODEL, help="Agent model for running tasks (default: %(default)s)"
     )
     parser.add_argument(
         "--reflection-model",
