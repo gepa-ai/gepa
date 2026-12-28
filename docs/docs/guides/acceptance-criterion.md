@@ -1,6 +1,9 @@
 # Acceptance Criterion
 
-Each iteration, GEPA evaluates a proposed candidate on a minibatch and decides whether to accept it into the candidate pool. The **acceptance criterion** controls this decision. By default, GEPA requires the sum of minibatch scores to strictly improve. You can change this by passing a different built-in strategy or implementing your own.
+GEPA evaluates candidates proposed by reflective mutation on a minibatch. The **acceptance criterion** determines whether those proposals are eligible for full evaluation and addition to the candidate pool. By default, GEPA requires the sum of minibatch scores to strictly improve. You can change this by passing a different built-in strategy or implementing your own.
+
+!!! note "Merge proposals use a separate check"
+    With `use_merge=True`, a merged proposal is eligible when its total subsample score is at least as high as the better parent's score on that subsample. GEPA does not call `acceptance_criterion` on this path. If you rely on a custom criterion to reject particular regressions, leave merging disabled (`use_merge=False`, the default).
 
 ---
 
