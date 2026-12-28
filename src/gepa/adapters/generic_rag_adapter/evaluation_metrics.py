@@ -2,6 +2,7 @@
 # https://github.com/gepa-ai/gepa
 
 import re
+from collections import Counter
 from typing import Any
 
 
@@ -135,18 +136,19 @@ class RAGEvaluationMetrics:
         return prediction.strip().lower() == ground_truth.strip().lower()
 
     def _token_f1(self, prediction: str, ground_truth: str) -> float:
-        """Calculate F1 score based on token overlap."""
-        pred_tokens = set(self._normalize_text(prediction).split())
-        truth_tokens = set(self._normalize_text(ground_truth).split())
+        """Calculate token F1 using clipped occurrence counts."""
+        pred_tokens = self._normalize_text(prediction).split()
+        truth_tokens = self._normalize_text(ground_truth).split()
 
         if len(pred_tokens) == 0 and len(truth_tokens) == 0:
             return 1.0
         if len(pred_tokens) == 0 or len(truth_tokens) == 0:
             return 0.0
 
-        intersection = pred_tokens.intersection(truth_tokens)
-        precision = len(intersection) / len(pred_tokens)
-        recall = len(intersection) / len(truth_tokens)
+        # A reference occurrence can match at most one predicted occurrence.
+        overlap = sum((Counter(pred_tokens) & Counter(truth_tokens)).values())
+        precision = overlap / len(pred_tokens)
+        recall = overlap / len(truth_tokens)
 
         if precision + recall == 0:
             return 0.0
