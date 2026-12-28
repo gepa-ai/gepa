@@ -18,14 +18,17 @@ Classes:
 import io
 import sys
 import threading
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import IO, Any
 
 
 class ThreadLocalStreamCapture:
     """A ``sys.stdout`` / ``sys.stderr`` replacement that captures output per-thread.
 
     Threads that have called :meth:`start_capture` get their writes routed to a
-    private ``StringIO``; all other threads pass through to the original stream.
+    private ``StringIO``. Other writes reach the original stream and any log
+    files attached to the writing thread.
     """
 
     def __init__(self, original: Any) -> None:
@@ -37,12 +40,17 @@ class ThreadLocalStreamCapture:
     def write(self, text: str) -> int:
         if getattr(self._local, "capturing", False):
             return self._local.buffer.write(text)
-        return self._original.write(text)
+        written = self._original.write(text)
+        for destination in getattr(self._local, "destinations", ()):
+            destination.write(text)
+        return written
 
     def flush(self) -> None:
         if getattr(self._local, "capturing", False):
             self._local.buffer.flush()
         self._original.flush()
+        for destination in getattr(self._local, "destinations", ()):
+            destination.flush()
 
     def fileno(self) -> int:
         # Always delegate to the original stream so that libraries (tqdm, rich,
@@ -73,6 +81,16 @@ class ThreadLocalStreamCapture:
         return getattr(self._original, name)
 
     # -- capture control ------------------------------------------------------
+
+    @contextmanager
+    def tee_to(self, destination: IO[str]) -> Iterator[None]:
+        """Duplicate uncaptured writes from this thread while the scope is active."""
+        previous = getattr(self._local, "destinations", ())
+        self._local.destinations = (*previous, destination)
+        try:
+            yield
+        finally:
+            self._local.destinations = previous
 
     def start_capture(self) -> None:
         """Start capturing for the current thread."""
