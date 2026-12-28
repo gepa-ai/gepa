@@ -114,11 +114,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data-seed", type=int, default=0)
 
     # models — defaults use standard LangChain `init_chat_model` strings.
-    p.add_argument("--task-model", default="openai:gpt-5-mini")
+    p.add_argument("--task-model", default="openai:gpt-6.1-terra")
     p.add_argument(
         "--task-model-kwargs",
         type=json.loads,
-        default={"reasoning_effort": "minimal"},
+        default={"reasoning_effort": "low"},
         help="JSON dict of init_chat_model kwargs (base_url, api_key, default_headers, etc.)",
     )
     p.add_argument("--reflection-model", default="openai:gpt-6.1-sol")

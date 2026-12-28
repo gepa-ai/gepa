@@ -4,6 +4,7 @@
     python preflight.py                      # checks gepa + reflection-LM creds
     python preflight.py --engine autoresearch  # also checks the `claude` CLI + jq
     GEPA_REFLECTION_LM=anthropic/claude-sonnet-5-5 python preflight.py --test-lm
+    GEPA_REFLECTION_LM=bedrock/us.anthropic.claude-sonnet-5-5 python preflight.py --test-lm
 
 Exit code 0 = all good; non-zero = at least one blocker.
 """
@@ -35,12 +36,16 @@ def _creds_for(lm: str) -> tuple[bool, str]:
         or os.environ.get("AWS_ACCESS_KEY_ID")
         or os.environ.get("AWS_PROFILE")
     )
-    if "bedrock" in lm:
+    if lm.startswith(("bedrock/", "bedrock_converse/", "arn:aws:bedrock:")):
         return has_aws, "export AWS creds (AWS_BEARER_TOKEN_BEDROCK / AWS_ACCESS_KEY_ID / AWS_PROFILE)"
-    if lm.startswith("openai/") or lm.startswith("gpt-") or "gpt-5" in lm:
+    if lm.startswith(("ollama/", "ollama_chat/")):
+        return True, ""
+    if lm.startswith("openrouter/"):
+        return bool(os.environ.get("OPENROUTER_API_KEY")), "export OPENROUTER_API_KEY"
+    if lm.startswith(("openai/", "gpt-")):
         return bool(os.environ.get("OPENAI_API_KEY")), "export OPENAI_API_KEY"
-    if "claude" in lm or lm.startswith("anthropic/"):
-        return bool(os.environ.get("ANTHROPIC_API_KEY")) or has_aws, "export ANTHROPIC_API_KEY (or AWS creds)"
+    if lm.startswith(("anthropic/", "claude-")):
+        return bool(os.environ.get("ANTHROPIC_API_KEY")), "export ANTHROPIC_API_KEY"
     # Unknown provider: accept any common key being present.
     any_key = bool(
         os.environ.get("OPENAI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY") or has_aws

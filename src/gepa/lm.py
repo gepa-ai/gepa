@@ -8,7 +8,7 @@ Usage::
 
     from gepa.lm import LM
 
-    lm = LM("openai/gpt-6.1-sol", max_tokens=32000)
+    lm = LM("openai/gpt-6.1-sol", max_completion_tokens=32000)
     response: str = lm("Solve this problem...")
 
     # Also works with chat messages

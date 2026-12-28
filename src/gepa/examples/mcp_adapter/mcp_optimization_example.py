@@ -18,7 +18,7 @@ Pull models: ollama pull qwen3.5:9b
 To use OpenAI models: --task-model gpt-4o-mini (requires OPENAI_API_KEY)
 
 Requirements:
-    pip install gepa mcp litellm
+    pip install gepa "mcp<2" litellm tenacity
 
 Usage Examples:
     # Run with default Ollama models (no flags needed)
