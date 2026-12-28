@@ -145,6 +145,17 @@ class TestRAGPipeline:
         assert isinstance(result["retrieved_docs"], list)
         assert len(result["retrieved_docs"]) <= config["top_k"]
 
+    @pytest.mark.parametrize(
+        ("ranking", "expected_order"),
+        [("2,1", [1, 0]), ("2,2", [0, 1]), ("0,2", [0, 1]), ("2,3", [0, 1])],
+    )
+    def test_reranking_preserves_retrieved_evidence(self, mock_vector_store, ranking, expected_order):
+        pipeline = RAGPipeline(vector_store=mock_vector_store, llm_client=lambda messages: ranking)
+        result = pipeline.execute_rag("machine learning", {"reranking_criteria": "Rank by relevance"}, {"top_k": 2})
+        expected_docs = [mock_vector_store.documents[i] for i in expected_order]
+        assert result["retrieved_docs"] == expected_docs
+        assert all(doc["content"] in result["synthesized_context"] for doc in expected_docs)
+
     def test_execute_rag_minimal_config(self, rag_pipeline):
         """Test RAG execution with minimal configuration."""
         query = "What is AI?"
