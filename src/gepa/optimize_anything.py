@@ -565,7 +565,13 @@ def _score_test(
     for i, (ex, score) in enumerate(zip(task.test_set, per_example, strict=True)):
         eid = _resolve_id(ex, f"test_{i}")
         if eid in scores:
+            # The fallback can itself be taken (e.g. a repeated id "test_1"),
+            # so add a suffix until the key is free; every example is kept.
             eid = f"test_{i}"
+            suffix = 1
+            while eid in scores:
+                eid = f"test_{i}_{suffix}"
+                suffix += 1
         scores[eid] = score
     avg = sum(scores.values()) / len(scores) if scores else 0.0
     return scores, avg
