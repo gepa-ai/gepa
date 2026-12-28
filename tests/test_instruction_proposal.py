@@ -7,8 +7,36 @@ from gepa.lm import LMOutput
 from gepa.strategies.instruction_proposal import (
     InstructionProposalError,
     InstructionProposalSignature,
+    make_program_reflection_templates,
     parse_proposal,
 )
+
+
+def test_program_templates_scope_global_feedback_to_each_component():
+    summary = "A retriever supplies passages to a writer."
+    roles = {"retriever": "Return document IDs.", "writer": "Cite the passages."}
+    templates = make_program_reflection_templates(summary, roles)
+
+    for name, other in (("retriever", "writer"), ("writer", "retriever")):
+        prompt = InstructionProposalSignature.prompt_renderer(
+            {
+                "prompt_template": templates[name],
+                "current_instruction_doc": "Use the provided input.",
+                "dataset_with_feedback": [{"Feedback": "Missing citation."}],
+            }
+        )
+        assert isinstance(prompt, str)
+        assert summary in prompt
+        assert roles[name] in prompt
+        assert roles[other] not in prompt
+        assert "Use the provided input." in prompt
+        assert "Missing citation." in prompt
+
+
+@pytest.mark.parametrize("placeholder", ["<curr_param>", "<side_info>"])
+def test_program_context_cannot_introduce_extra_template_slots(placeholder):
+    with pytest.raises(ValueError, match=placeholder):
+        make_program_reflection_templates("Answer questions.", {"writer": f"Explain {placeholder}."})
 
 
 class TestInstructionProposalSignature:

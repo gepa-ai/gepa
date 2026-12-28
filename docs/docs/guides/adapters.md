@@ -334,6 +334,46 @@ result = gepa.optimize(
 )
 ```
 
+## Give each component its role during reflection
+
+Suppose a retriever supplies passages to a writer and the evaluator reports a
+missing citation. The retriever can improve which sources it returns, while the
+writer controls how they are cited. When both receive the same feedback, give
+the reflection model a summary of the pipeline and the role of the component
+it is revising.
+
+For an adapter with `retriever` and `writer` candidate keys, use the same keys
+in `component_roles`:
+
+```python
+import gepa
+from gepa.strategies.instruction_proposal import make_program_reflection_templates
+
+templates = make_program_reflection_templates(
+    program_summary="The retriever selects passages. The writer answers using those passages.",
+    component_roles={
+        "retriever": "Return up to five passage IDs ranked by relevance.",
+        "writer": "Support each claim with a citation to a supplied passage ID.",
+    },
+)
+
+result = gepa.optimize(
+    seed_candidate={"retriever": "Find relevant passages.", "writer": "Answer the question."},
+    adapter=adapter,
+    trainset=trainset,
+    reflection_lm=reflection_lm,
+    reflection_prompt_template=templates,
+    max_metric_calls=100,
+)
+```
+
+The helper builds a template dictionary locally. Each template includes the
+shared summary and only the target component's role. GEPA fills in the current
+instruction and feedback at reflection time. Reserve `<curr_param>` and
+`<side_info>` for those substitutions. Components omitted from the mapping use
+the default template. Adapters that implement their own `propose_new_texts`
+control their own prompts and cannot use `reflection_prompt_template`.
+
 ## Built-in Adapters
 
 GEPA provides several ready-to-use adapters for common use cases:
