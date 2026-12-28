@@ -1144,13 +1144,14 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         )
 
         # Notify optimization end
+        total_iterations = state.i + 1
         best_candidate_idx = self.val_evaluation_policy.get_best_program(state)
         notify_callbacks(
             self.callbacks,
             "on_optimization_end",
             OptimizationEndEvent(
                 best_candidate_idx=best_candidate_idx,
-                total_iterations=state.i,
+                total_iterations=total_iterations,
                 total_metric_calls=state.total_num_evals,
                 final_state=state,
             ),
@@ -1162,7 +1163,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         summary: dict[str, Any] = {
             "best_candidate_idx": best_candidate_idx,
             "best_valset_score": best_score,
-            "total_iterations": state.i,
+            "total_iterations": total_iterations,
             "total_candidates": len(state.program_candidates),
         }
         for name in sorted(self.seed_candidate.keys()):
