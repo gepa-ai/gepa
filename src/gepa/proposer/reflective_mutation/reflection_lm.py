@@ -12,9 +12,9 @@ become additional implementations in later phases.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypeGuard, runtime_checkable
 
 from gepa.proposer.reflective_mutation.base import LanguageModel
 from gepa.strategies.instruction_proposal import InstructionProposalSignature, parse_proposal
@@ -151,7 +151,7 @@ class StatelessReflectionLM:
             return []
         if len(prompts) == 1:
             return [self.lm(prompts[0])]
-        batch_complete = getattr(self.lm, "batch_complete", None)
+        batch_complete = _get_batch_complete(self.lm)
         if batch_complete is not None:
             return list(batch_complete(messages_list))
         return [self.lm(prompt) for prompt in prompts]
@@ -198,3 +198,17 @@ class StatelessReflectionLM:
 
         # Stateless: the next LM is this same object (no carried context).
         return [(proposal, self) for proposal in proposals]
+
+
+def _get_batch_complete(lm: LanguageModel) -> Callable[..., Sequence[str]] | None:
+    batch_complete: Callable[..., Sequence[str]] | None = getattr(lm, "batch_complete", None)
+    return batch_complete if callable(batch_complete) else None
+
+
+def should_use_reflect_many(lm: ReflectionLM | None) -> TypeGuard[BatchReflectionLM]:
+    """Keep the default reflector's sequential fallback visible to per-job retries."""
+    if not isinstance(lm, BatchReflectionLM):
+        return False
+    if isinstance(lm, StatelessReflectionLM) and type(lm).reflect_many is StatelessReflectionLM.reflect_many:
+        return _get_batch_complete(lm.lm) is not None
+    return True

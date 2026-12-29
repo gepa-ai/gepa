@@ -575,6 +575,101 @@ def test_stateful_reflection_lm_successor_is_chained():
     assert proposer._reflection_lm.generation == 2
 
 
+def test_retry_keeps_first_proposal_for_plain_reflection_callable():
+    import gepa
+    from gepa.strategies.proposal_sampling import SameParentSampling
+    from gepa.utils.stop_condition import MaxCandidateProposalsStopper
+
+    prompts = []
+
+    def reflect(prompt):
+        prompts.append(prompt)
+        if len(prompts) == 2:
+            raise TimeoutError("second proposal timed out")
+        return f"improved {len(prompts)}"
+
+    result = gepa.optimize(
+        seed_candidate={"p": "seed"},
+        trainset=[{"input": label, "answer": "improved", "additional_context": {}} for label in ("A", "B")],
+        task_lm=lambda messages: messages[0]["content"],
+        reflection_lm=reflect,
+        reflection_minibatch_size=1,
+        sampling_strategy=SameParentSampling(2),
+        stop_callbacks=MaxCandidateProposalsStopper(1),
+    )
+
+    assert len(prompts) == 3
+    assert prompts[0] != prompts[1]
+    assert prompts[2] == prompts[1]
+    assert [candidate["p"] for candidate in result.candidates[1:]] == ["improved 1", "improved 3"]
+
+
+def test_proposer_batches_tracked_lm_with_batch_complete():
+    from gepa.lm import TrackingLM
+
+    lm = BatchRecordingLM()
+    proposer = _make_proposer(reflection_lm=TrackingLM(lm))
+    jobs = [({"c": label}, _reflective_dataset(["c"]), ["c"]) for label in "AB"]
+    results = proposer._propose_texts_batch_safe(jobs)
+
+    assert [len(batch) for batch in lm.batch_calls] == [2]
+    assert lm.calls == []
+    assert [result[0]["c"] for result in results] == [lm.reply, lm.reply]
+
+
+def test_stateless_subclass_can_supply_its_own_batch_operation():
+    class CustomBatch(StatelessReflectionLM):
+        def reflect_many(self, jobs):
+            return [(ReflectionProposal({"c": f"slot {i}"}), self) for i in range(len(jobs))]
+
+    proposer = _make_proposer(reflection_strategy=CustomBatch(RecordingLM()))
+    jobs = [({"c": label}, _reflective_dataset(["c"]), ["c"]) for label in "AB"]
+    results = proposer._propose_texts_batch_safe(jobs)
+
+    assert [result[0]["c"] for result in results] == ["slot 0", "slot 1"]
+
+
+def test_retry_keeps_the_successful_reflection_and_its_successor():
+    calls = []
+
+    class Session:
+        def __init__(self, history=""):
+            self.history = history
+
+        def reflect(self, candidate, reflective_dataset, components_to_update):
+            label = candidate["c"]
+            calls.append(label)
+            if len(calls) == 2:
+                raise TimeoutError("transient failure")
+            history = self.history + label
+            return ReflectionProposal(new_texts={"c": history}), Session(history)
+
+    proposer = _make_proposer(reflection_strategy=Session())
+    jobs = [({"c": label}, _reflective_dataset(["c"]), ["c"]) for label in "ABC"]
+    results = proposer._propose_texts_batch_safe(jobs)
+
+    assert calls == ["A", "B", "B", "C"]
+    assert [result[0]["c"] for result in results] == ["A", "AB", "ABC"]
+    assert proposer._reflection_lm.history == "ABC"
+
+
+def test_custom_proposer_retry_preserves_successes_and_metadata_alignment():
+    calls = []
+
+    def propose(candidate, reflective_dataset, components_to_update, *, metadata):
+        calls.append((candidate["c"], metadata["iteration_id"]))
+        if candidate["c"] == "B":
+            raise TimeoutError("persistent failure")
+        return {"c": str(len(calls))}
+
+    proposer = _make_proposer(custom_candidate_proposer=propose)
+    jobs = [({"c": label}, _reflective_dataset(["c"]), ["c"]) for label in "ABC"]
+    results = proposer._propose_texts_batch_safe(jobs, [{"iteration_id": i} for i in range(3)])
+
+    assert calls == [("A", 0), ("B", 1), ("B", 1), ("C", 2)]
+    assert [result[0] if result else None for result in results] == [{"c": "1"}, None, {"c": "4"}]
+
+
 class _WrongLengthLM:
     def reflect(self, candidate, reflective_dataset, components_to_update):
         return ReflectionProposal(new_texts={}), self
