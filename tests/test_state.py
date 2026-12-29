@@ -4,7 +4,7 @@ import pickle
 import shutil
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -986,20 +986,22 @@ def test_resume_skips_seed_valset_evaluation(run_dir):
     assert saved_state.total_num_evals == first_run.total_metric_calls
 
     resume_adapter = _CountingAdapter()
-    second_run = gepa.optimize(
-        seed_candidate=seed_candidate,
-        trainset=trainset,
-        valset=valset,
-        adapter=resume_adapter,
-        reflection_lm=None,
-        max_metric_calls=0,
-        run_dir=str(run_dir),
-    )
+    with patch("gepa.logging.experiment_tracker.ExperimentTracker.log_metrics") as log_metrics:
+        second_run = gepa.optimize(
+            seed_candidate=seed_candidate,
+            trainset=trainset,
+            valset=valset,
+            adapter=resume_adapter,
+            reflection_lm=None,
+            max_metric_calls=0,
+            run_dir=str(run_dir),
+        )
 
     assert resume_adapter.evaluate_calls == 0
     assert resume_adapter.examples_evaluated == 0
     assert second_run.total_metric_calls == saved_state.total_num_evals
     assert second_run.num_full_val_evals == saved_state.num_full_ds_evals
+    log_metrics.assert_not_called()
 
 
 def test_resume_different_seed_is_full_eval_and_added(run_dir):
