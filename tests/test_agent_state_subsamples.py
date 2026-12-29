@@ -52,8 +52,10 @@ def test_agent_state_exports_selected_minibatches(tmp_path, k, skip_first):
     state = GEPAState.load(str(tmp_path))
     for idx in range(1, result.num_candidates):
         source = trainset.index(result.candidates[idx]["vocabulary"].split())
-        path = tmp_path / "iterations" / state.iteration_id_for_candidate_idx(idx) / "meta.json"
-        meta = json.loads(path.read_text())
+        iteration = tmp_path / "iterations" / state.iteration_id_for_candidate_idx(idx)
+        component = iteration / "components" / "vocabulary.txt"
+        assert component.read_text(encoding="utf-8") == result.candidates[idx]["vocabulary"]
+        meta = json.loads((iteration / "meta.json").read_text(encoding="utf-8"))
         assert meta["subsample_ids"] == [source]
         assert meta["subsample_scores_before"] == [result.val_subscores[0][source]]
         assert meta["subsample_scores_after"] == [result.val_subscores[idx][source]]

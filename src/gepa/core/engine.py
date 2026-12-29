@@ -1273,7 +1273,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
             self.experiment_tracker.log_html(html_content, key="candidate_tree")
             if self.run_dir is not None:
                 tree_path = os.path.join(self.run_dir, "candidate_tree.html")
-                with open(tree_path, "w") as f:
+                with open(tree_path, "w", encoding="utf-8") as f:
                     f.write(html_content)
         except Exception as e:
             self.logger.log(f"Warning: Failed to generate candidate tree visualization: {e}")
