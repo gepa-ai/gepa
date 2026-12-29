@@ -67,6 +67,8 @@ class TopKImprovements(SelectionStrategy):
     """Accept top-K proposals by improvement margin."""
 
     def __init__(self, k: int):
+        if k <= 0:
+            raise ValueError("k must be positive.")
         self.k = k
 
     def select(
