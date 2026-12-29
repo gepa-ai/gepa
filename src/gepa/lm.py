@@ -196,7 +196,13 @@ class LM:
 
         results: list[str] = []
         for resp in responses:
+            if isinstance(resp, Exception):
+                # litellm.batch_completion returns failed requests as exception objects; surface the real error.
+                raise resp
             self._check_truncation(resp.choices)
+
+        # A failed batch must not charge just the responses preceding the error.
+        for resp in responses:
             choice = resp.choices[0]
             results.append(
                 LMOutput(

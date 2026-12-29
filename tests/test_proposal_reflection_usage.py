@@ -169,3 +169,19 @@ def test_plain_callable_has_unknown_usage():
     assert usage["calls"] == 1
     assert usage["cost_usd"] is None
     assert usage["tokens_in"] is None
+
+
+@pytest.mark.parametrize("error_first", [False, True])
+def test_failed_batch_preserves_prior_totals_in_either_order(monkeypatch, provider, error_first):
+    monkeypatch.setattr("litellm.completion", lambda **kwargs: _response(0.01, 100, 20))
+    responses = [_response(0.03, 300, 60), ValueError("request failed")]
+    if error_first:
+        responses.reverse()
+    monkeypatch.setattr("litellm.batch_completion", lambda **kwargs: responses)
+    lm = LM("test/model")
+    lm("prior")
+
+    with pytest.raises(ValueError, match="request failed"):
+        lm.batch_complete([[], []])
+
+    assert (lm.total_cost, lm.total_tokens_in, lm.total_tokens_out) == (0.01, 100, 20)
