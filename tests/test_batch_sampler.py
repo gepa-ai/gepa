@@ -159,3 +159,15 @@ def test_extra_calls_do_not_perturb_later_iterations():
         assert multi.next_minibatch_ids(loader_multi, state) == expected
         for _ in range(4):
             multi.next_minibatch_ids(loader_multi, state)
+
+
+def test_epoch_sampler_switches_between_same_size_list_and_custom_loaders():
+    list_loader = ListDataLoader(["a", "b", "c", "d"])
+    custom_loader = ChangingIdLoader([10, 11, 12, 13])
+    sampler = EpochShuffledBatchSampler(minibatch_size=2)
+    state = SimpleNamespace(i=0)
+
+    for loader in (list_loader, custom_loader, list_loader):
+        batch = sampler.next_minibatch_ids(loader, state)
+        assert len(batch) == 2
+        assert set(batch).issubset(loader.all_ids())

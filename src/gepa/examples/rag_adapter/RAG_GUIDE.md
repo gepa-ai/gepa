@@ -46,19 +46,19 @@ This guide demonstrates how to use GEPA's Generic RAG Adapter with the new **uni
 
    # Option B: Install specific vector store dependencies
    # ChromaDB (easiest to start with)
-   pip install litellm chromadb
+   pip install litellm tenacity chromadb
 
    # LanceDB (serverless, no Docker needed)  
-   pip install litellm lancedb pyarrow
+   pip install litellm tenacity lancedb pyarrow
 
    # Milvus (local Lite mode)
-   pip install litellm pymilvus
+   pip install litellm tenacity pymilvus
 
    # Qdrant (in-memory mode)
-   pip install litellm qdrant-client
+   pip install litellm tenacity qdrant-client
 
    # Weaviate (requires Docker)
-   pip install litellm weaviate-client
+   pip install litellm tenacity weaviate-client
    ```
 
    **Note:** Vector store dependencies are now separate from the core GEPA package and must be installed manually based on which vector stores you want to use. For specific version requirements, see `requirements-rag.txt`.
@@ -70,7 +70,7 @@ This guide demonstrates how to use GEPA's Generic RAG Adapter with the new **uni
 
    # Pull models used in examples
    ollama pull qwen3:8b
-   ollama pull llama3.1:8b
+   ollama pull qwen3.5:9b
    ollama pull nomic-embed-text:latest
    ```
 
@@ -141,13 +141,13 @@ python rag_optimization.py --vector-store qdrant --max-iterations 0
 ### Full Optimization Runs
 
 ```bash
-# ChromaDB with 10 iterations
+# ChromaDB with a budget of 10 metric calls
 python rag_optimization.py --vector-store chromadb --max-iterations 10
 
-# LanceDB with 20 iterations
+# LanceDB with a budget of 20 metric calls
 python rag_optimization.py --vector-store lancedb --max-iterations 20
 
-# Qdrant with 15 iterations
+# Qdrant with a budget of 15 metric calls
 python rag_optimization.py --vector-store qdrant --max-iterations 15
 ```
 
@@ -155,13 +155,16 @@ python rag_optimization.py --vector-store qdrant --max-iterations 15
 
 ```bash
 # Use different Ollama models
-python rag_optimization.py --vector-store chromadb --model ollama/llama3.1:8b
+python rag_optimization.py --vector-store chromadb --model ollama/qwen3.5:9b
 
 # Use cloud models (requires API key)
 python rag_optimization.py --vector-store lancedb --model gpt-4o-mini --max-iterations 10
 
-# Use Anthropic models
-python rag_optimization.py --vector-store qdrant --model claude-3-haiku-20240307
+# Use Anthropic directly with ANTHROPIC_API_KEY
+python rag_optimization.py --vector-store qdrant --model anthropic/claude-haiku-5-5
+
+# Use AWS credentials with access to the US Bedrock inference profile
+python rag_optimization.py --vector-store qdrant --model bedrock/us.anthropic.claude-haiku-5-5
 ```
 
 
@@ -308,9 +311,14 @@ The unified `rag_optimization.py` script supports these arguments:
 |----------|---------|-------------|
 | `--vector-store` | `chromadb` | Choose vector store: `chromadb`, `lancedb`, `milvus`, `qdrant`, `weaviate` |
 | `--model` | `ollama/qwen3:8b` | LLM model to use for generation |
+| `--reflection-max-tokens` | `1600` | Maximum output tokens per proposal. Claude 5.5 defaults to `16000` to allow for thinking. |
 | `--embedding-model` | `ollama/nomic-embed-text:latest` | Embedding model for vector search |
-| `--max-iterations` | `5` | GEPA optimization iterations (use 0 to skip optimization) |
+| `--max-iterations` | `5` | Metric call budget (use 0 to evaluate the seed only) |
 | `--verbose` | `False` | Enable detailed logging and debugging |
+
+The model examples were tested with LiteLLM 1.103.2. For local Qwen3 models, the script disables thinking so the output budget goes to the answer or proposal.
+Task answers have a separate limit of 400 tokens, or 4096 for Claude 5.5.
+Increase `--reflection-max-tokens` if a proposal is cut off.
 
 ### Complete Help
 
@@ -335,9 +343,9 @@ python rag_optimization.py --help
 | Model | Size | Speed | Quality | Use Case |
 |-------|------|-------|---------|----------|
 | `ollama/qwen3:8b` | Large | Medium | Excellent | Default for ChromaDB/Weaviate/Qdrant |
-| `ollama/llama3.1:8b` | Large | Medium | Excellent | Default for LanceDB/Milvus |
+| `ollama/qwen3.5:9b` | Large | Medium | Excellent | Newer, 256K context |
 | `gpt-4o-mini` | Cloud | Fast | Excellent | Production (cloud) |
-| `claude-3-haiku-20240307` | Cloud | Fast | Excellent | Production (cloud) |
+| `anthropic/claude-haiku-5-5` | Cloud | Fast | Excellent | Production (cloud) |
 
 ### Embedding Models
 
@@ -388,11 +396,11 @@ python rag_optimization.py --vector-store chromadb
 pip install -r requirements-rag.txt
 
 # Or install specific vector store dependencies:
-pip install litellm chromadb                    # For ChromaDB
-pip install litellm lancedb pyarrow             # For LanceDB
-pip install litellm pymilvus                    # For Milvus
-pip install litellm qdrant-client               # For Qdrant
-pip install litellm weaviate-client             # For Weaviate
+pip install litellm tenacity chromadb                    # For ChromaDB
+pip install litellm tenacity lancedb pyarrow             # For LanceDB
+pip install litellm tenacity pymilvus                    # For Milvus
+pip install litellm tenacity qdrant-client               # For Qdrant
+pip install litellm tenacity weaviate-client             # For Weaviate
 ```
 
 #### Ollama Issues
@@ -402,12 +410,12 @@ ollama list
 
 # Pull required models
 ollama pull qwen3:8b
-ollama pull llama3.1:8b
+ollama pull qwen3.5:9b
 ollama pull nomic-embed-text:latest
 
 # Test models
 ollama run qwen3:8b "Hello"
-ollama run llama3.1:8b "Hello"
+ollama run qwen3.5:9b "Hello"
 ```
 
 #### Weaviate Issues
@@ -431,7 +439,7 @@ python -c "import lancedb; print('LanceDB installed')"
 python -c "import pyarrow; print('PyArrow installed')"
 
 # Install missing dependencies
-pip install litellm lancedb pyarrow
+pip install litellm tenacity lancedb pyarrow
 
 # Check sentence-transformers for embeddings
 python -c "import sentence_transformers; print('sentence-transformers installed')"
@@ -444,7 +452,7 @@ pip install sentence-transformers
 python -c "import pymilvus; print('PyMilvus installed')"
 
 # Install missing dependencies
-pip install litellm pymilvus
+pip install litellm tenacity pymilvus
 
 # Check if milvus_demo.db file exists
 ls -la milvus_demo.db
@@ -460,7 +468,7 @@ curl http://localhost:19530/health
 python -c "import qdrant_client; print('Qdrant client installed')"
 
 # Install missing dependencies
-pip install litellm qdrant-client
+pip install litellm tenacity qdrant-client
 
 # Test Qdrant server connection
 curl http://localhost:6333/health
@@ -478,7 +486,7 @@ docker ps | grep qdrant
 # Use cloud model instead of local
 python rag_optimization.py --vector-store chromadb --model gpt-4o-mini
 
-# Reduce iterations
+# Reduce the metric call budget
 python rag_optimization.py --vector-store chromadb --max-iterations 2
 
 # Test without optimization first
@@ -492,15 +500,15 @@ python rag_optimization.py --vector-store chromadb --max-iterations 0
 
 # LanceDB - Check PyArrow installation
 python -c "import pyarrow; print('PyArrow OK')"
-pip install litellm lancedb pyarrow
+pip install litellm tenacity lancedb pyarrow
 
 # Milvus - Check PyMilvus installation
 python -c "import pymilvus; print('PyMilvus OK')"
-pip install litellm pymilvus
+pip install litellm tenacity pymilvus
 
 # Qdrant - Check client installation
 python -c "import qdrant_client; print('Qdrant client OK')"
-pip install litellm qdrant-client
+pip install litellm tenacity qdrant-client
 
 # Weaviate - Ensure Docker is running
 curl http://localhost:8080/v1/meta
@@ -532,14 +540,18 @@ GEPA uses evolutionary search to improve prompts:
 1. **Baseline**: Test initial prompts
 2. **Mutation**: Generate variations of prompts
 3. **Selection**: Keep best performing versions
-4. **Iteration**: Repeat until convergence or max iterations
+4. **Iteration**: Repeat until the metric call budget is reached
 
-### Expected Improvements
+### Reading the validation scores
 
-Typical score improvements with GEPA:
-- **Initial Score**: 0.3-0.5 (basic prompts)
-- **After Optimization**: 0.6-0.8 (optimized prompts)
-- **Improvement Range**: +0.1 to +0.4 points
+GEPA evaluates the initial prompts and each accepted candidate on the same two
+validation examples. The CLI reports the difference between the best and initial
+mean scores. If the seed stays best, the improvement is `+0.000`.
+
+The existing `--max-iterations` option sets GEPA's `max_metric_calls` budget.
+Each scored example counts as one call. GEPA finishes the current batch before
+checking the budget again, so the reported total can exceed the requested budget.
+Use `0` to evaluate the seed on the validation set without running the optimizer.
 
 ## 🎯 Next Steps
 
@@ -551,28 +563,12 @@ Typical score improvements with GEPA:
 
 ---
 
-## 📊 Real Optimization Results
+## 📊 ChromaDB example
 
-### 🔬 ChromaDB + GEPA Optimization Example
+Run this command from the repository root with Ollama running and `qwen3:8b` installed.
+ChromaDB embeds six articles using its default embedding model. GEPA uses three
+training queries and two held-out validation queries.
 
-**Configuration:**
-- **Vector Database**: ChromaDB (Local, No Docker)
-- **LLM Model**: Ollama Qwen3:8b (Local)
-- **Embedding Model**: Ollama nomic-embed-text:latest
-- **Max Iterations**: 10
-- **Knowledge Base**: 6 AI/ML articles
-- **Training Examples**: 3
-- **Validation Examples**: 2
-- **Search Strategy**: Semantic similarity search
-
-**Performance Results:**
-
-| Metric | Initial Score | Final Score | Improvement | Total Iterations |
-|--------|---------------|-------------|-------------|-----------------|
-| **Validation Score** | 0.388 | 0.388 | **+0.014** | 14 iterations |
-| **Training Score** | 0.374 | - | **+3.7%** | - |
-
-**Setup Commands:**
 ```bash
 # No Docker required for ChromaDB!
 # Run optimization directly with unified script
@@ -583,31 +579,11 @@ PYTHONPATH=src python src/gepa/examples/rag_adapter/rag_optimization.py \
     --verbose
 ```
 
-**Key Observations:**
-- ✅ **Successful improvement**: +0.014 score increase (+3.7% improvement)
-- ChromaDB's simple setup makes it ideal for quick optimization experiments
-- Local Ollama models integrated seamlessly with GEPA
-- Semantic similarity search provided good retrieval quality
-- GEPA's evolutionary optimization found better prompt variants
+The following example illustrates an unchanged validation score. Individual
+answers can vary across runs even when the best prompt remains the same.
 
-**Sample Output Evolution:**
-
-*Initial Answer (0.374 score):*
+```text
+Initial validation score: 0.388
+Best validation score: 0.388
+Improvement: +0.000
 ```
-### Answer:
-Computer vision is a field of artificial intelligence (AI) focused on enabling computers to interpret and understand the visual world. It leverages digital images and videos as input and employs deep learning models—a subset of machine learning—to analyze and classify visual data...
-```
-
-*Optimized Answer (0.388 score):*
-```
-**Answer:**
-Computer vision is a field of artificial intelligence (AI) focused on enabling computers to interpret and understand the visual world. It leverages **digital images and videos** as input and employs **deep learning models**—a subset of machine learning—to analyze and classify visual data. These models, inspired by biological neural networks, excel at processing **unstructured or unlabeled data**...
-```
-
-**Improvement Analysis:**
-- Better formatting with bold headings and key terms
-- More structured presentation of technical concepts
-- Enhanced readability through strategic emphasis
-- Maintained technical accuracy while improving clarity
-
----

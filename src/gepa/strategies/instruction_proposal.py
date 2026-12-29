@@ -36,8 +36,8 @@ class ProposalParseResult:
 # The rest of an opening fence line: a language tag, optional attributes
 # (``title="x"``, ``{.class}``), trailing whitespace, and a LF or CRLF ending.
 _FENCE_INFO_LINE = re.compile(r"\S*(?:[ \t]+(?:[\w-]+=(?:\"[^\"\n]*\"|'[^'\n]*')|\{[^}\n]*\}))*[ \t]*\r?\n")
-# An output that is one ``~~~`` fenced block, closed by at least as many tildes.
-_TILDE_BLOCK = re.compile(r"(~{3,})[^\n]*\n(?:(.*)\n)?\1~*", re.DOTALL)
+# Stop at the first closing line with at least as many tildes as the opener.
+_TILDE_BLOCK = re.compile(r"(~{3,})(?!~)[^\n]*\n(.*?)^\1~*[ \t]*\r?$", re.MULTILINE | re.DOTALL)
 
 
 class ProposalAdapter:
@@ -85,9 +85,14 @@ class ProposalAdapter:
             detail = f"finish_reason={reason!r}" if reason is not None else "unterminated reasoning block"
             return SignatureParseResult.failure(f"reflection output is incomplete ({detail})")
 
-        start = lm_out.find("```")
-        end = lm_out.rfind("```")
-        if self._has_fence_pair(lm_out):
+        value = lm_out.strip()
+        tilde = _TILDE_BLOCK.match(value)
+        if tilde and tilde.end() == len(value):
+            # Backtick examples inside a complete outer block belong to the instruction.
+            value = tilde.group(2).strip()
+        elif self._has_fence_pair(lm_out):
+            start = lm_out.find("```")
+            end = lm_out.rfind("```")
             # A longer opening fence (````) wraps content that itself contains
             # ```; it closes with a run of the same length.
             fence = len(lm_out) - start - len(lm_out[start:].lstrip("`"))
@@ -102,11 +107,7 @@ class ProposalAdapter:
             value = content.strip()
         else:
             # Preserve GEPA's original permissive contract for custom LMs.
-            value = lm_out.strip()
-            tilde = _TILDE_BLOCK.fullmatch(value)
-            if tilde:
-                value = (tilde.group(2) or "").strip()
-            elif value.startswith("```"):
+            if value.startswith("```"):
                 match = re.match(r"^```\S*\n?", value)
                 if match:
                     value = value[match.end() :].strip()
@@ -115,7 +116,9 @@ class ProposalAdapter:
 
         if not value:
             return SignatureParseResult.failure("reflection output is empty")
-        return SignatureParseResult.success({self.output_key: value})
+        # ``LMOutput.strip()`` keeps the subclass; candidates must hold plain
+        # ``str`` so saved state loads without ``gepa.lm`` (and on v0.1.4).
+        return SignatureParseResult.success({self.output_key: str(value)})
 
 
 _INSTRUCTION_PROPOSAL_ADAPTER = ProposalAdapter("new_instruction")
@@ -245,8 +248,9 @@ Provide the new instructions within ``` blocks."""
                 "Analyze both the text and images when suggesting improvements.\n\n" + formatted_text
             )
 
-        prompt = prompt_template.replace("<curr_param>", current_instruction)
-        prompt = prompt.replace("<side_info>", formatted_text)
+        # Match only the template, since the instruction can itself contain <side_info>.
+        values = {"<curr_param>": current_instruction, "<side_info>": formatted_text}
+        prompt = re.sub(r"<curr_param>|<side_info>", lambda match: values[match[0]], prompt_template)
 
         # When images are present, return an OpenAI-compatible multimodal
         # messages list so the reflection LM receives the images inline.

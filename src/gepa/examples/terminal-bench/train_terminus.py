@@ -2,7 +2,6 @@ import argparse
 import json
 from pathlib import Path
 
-import litellm
 from terminal_bench.agents.terminus_1 import AgentResult, Chat, FailureMode, Terminus
 from terminal_bench.dataset.dataset import Dataset
 from terminal_bench.terminal.tmux_session import TmuxSession
@@ -12,6 +11,7 @@ from gepa.adapters.terminal_bench_adapter.terminal_bench_adapter import (
     TerminalBenchTask,
     TerminusAdapter,
 )
+from gepa.lm import LM
 
 INSTRUCTION_PROMPT_PATH = Path(__file__).parent / "prompt-templates/instruction_prompt.txt"
 
@@ -92,16 +92,8 @@ One thing to be very careful about is handling interactive sessions like less, v
         if task.name != "chem-rf"
     ]
 
-    reflection_lm_name = "openai/gpt-5"
-    reflection_lm = (
-        lambda prompt: litellm.completion(
-            model=reflection_lm_name,
-            messages=[{"role": "user", "content": prompt}],
-            reasoning_effort="high",
-        )
-        .choices[0]
-        .message.content
-    )
+    # LM drops unsupported parameters on older LiteLLM versions.
+    reflection_lm = LM("openai/gpt-6.1-sol", reasoning_effort="high")
 
     adapter = TerminusAdapter(n_concurrent=args.n_concurrent, instruction_prompt_path=INSTRUCTION_PROMPT_PATH)
     testset_results_no_prompt = adapter.evaluate(testset, {"instruction_prompt": ""}, capture_traces=True)

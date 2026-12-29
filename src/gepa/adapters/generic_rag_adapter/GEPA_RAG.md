@@ -18,26 +18,29 @@ The Generic RAG Adapter brings GEPA's evolutionary optimization to the world of 
 ### Installation
 
 ```bash
-# Install core GEPA package
-pip install gepa
+# From the repository root, use the same environment for GEPA and its dependencies
+uv venv
+source .venv/bin/activate
+uv pip install -e .
 
 # Install RAG adapter dependencies
 # Navigate to the examples/rag_adapter directory
 cd src/gepa/examples/rag_adapter
 
 # Option A: Install all vector store dependencies (recommended for exploration)
-pip install -r requirements-rag.txt
+uv pip install -r requirements-rag.txt
 
 # Option B: Install specific vector store dependencies
-pip install litellm chromadb                    # For ChromaDB
-pip install litellm weaviate-client             # For Weaviate  
-pip install litellm lancedb pyarrow             # For LanceDB
-pip install litellm pymilvus                    # For Milvus
-pip install litellm qdrant-client               # For Qdrant
+uv pip install litellm tenacity chromadb                    # For ChromaDB
+uv pip install litellm tenacity weaviate-client             # For Weaviate
+uv pip install litellm tenacity lancedb pyarrow             # For LanceDB
+uv pip install litellm tenacity pymilvus                    # For Milvus
+uv pip install litellm tenacity qdrant-client               # For Qdrant
 
 # Setup local Ollama models for examples
 ollama pull qwen3:8b          # Default for ChromaDB/Weaviate/Qdrant
-ollama pull llama3.1:8b       # Default for LanceDB/Milvus
+ollama pull qwen3.5:9b        # Used in the quick start below
+ollama pull llama3.2:1b       # Optional smaller model for later examples
 ollama pull nomic-embed-text:latest  # Embedding model
 ```
 
@@ -45,60 +48,56 @@ ollama pull nomic-embed-text:latest  # Embedding model
 
 ### 5-Minute Example
 
+Start Ollama and pull `qwen3.5:9b` first. The ChromaDB helper downloads its default
+embedding model on first use and indexes six articles with document IDs matching
+the training and validation data. You can also set `GEPA_RAG_MODEL` to a cloud
+model such as `bedrock/us.anthropic.claude-haiku-5-5` with the corresponding
+provider credentials. Cloud requests may incur charges.
+
 ```python
+import os
+
 import gepa
-from gepa.adapters.generic_rag_adapter import GenericRAGAdapter, ChromaVectorStore
-
-# 1. Setup your vector store
-vector_store = ChromaVectorStore.create_local("./knowledge_base", "documents")
-
-# 2. Create the RAG adapter
-adapter = GenericRAGAdapter(
-    vector_store=vector_store,
-    llm_model="ollama/llama3.2:1b",  # Memory-friendly local model
-    # llm_model="gpt-4",  # For cloud-based models (requires API key)
-    rag_config={
-        "retrieval_strategy": "similarity",
-        "top_k": 3  # Reduced for faster local testing
-    }
+from gepa.adapters.generic_rag_adapter import GenericRAGAdapter
+from gepa.examples.rag_adapter.rag_optimization import (
+    RAGReflectionLM,
+    create_initial_prompts,
+    create_llm_client,
+    create_training_data,
+    setup_chromadb_store,
 )
 
-# 3. Define your training data
-train_data = [
-    {
-        "query": "What is machine learning?",
-        "ground_truth_answer": "Machine learning is...",
-        "relevant_doc_ids": ["doc_001"],
-        "metadata": {"category": "AI"}
-    }
-    # ... more examples
-]
-
-# 4. Define initial prompts to optimize
-initial_prompts = {
-    "answer_generation": "Answer the question based on the provided context.",
-    "context_synthesis": "Synthesize the following documents into a coherent context."
-}
-
-# 5. Run GEPA optimization (local-friendly settings)
+model = os.getenv("GEPA_RAG_MODEL", "ollama/qwen3.5:9b")
+vector_store = setup_chromadb_store()
+train_data, validation_data = create_training_data()
+initial_prompts = create_initial_prompts()
+adapter = GenericRAGAdapter(
+    vector_store=vector_store,
+    llm_model=create_llm_client(model),
+    rag_config={"retrieval_strategy": "similarity", "top_k": 3},
+    raise_on_error=True,
+)
+reflection_lm = RAGReflectionLM(model)
 result = gepa.optimize(
     seed_candidate=initial_prompts,
     trainset=train_data,
     valset=validation_data,
     adapter=adapter,
-    max_metric_calls=10,  # Small number for local testing
-    reflection_llm_model="ollama/llama3.1:8b"  # Memory-friendly reflection model
-    # reflection_llm_model="gpt-4"  # For cloud-based optimization
+    max_metric_calls=5,
+    reflection_lm=reflection_lm,
 )
-
-print("Optimized RAG prompts:", result.best_candidate)
+reflection_lm.raise_if_all_failed()
+print("Best RAG prompts:", result.best_candidate)
 ```
 
 ### Vector Store Support
 
 ```python
 # ChromaDB (local development, no Docker required)
-vector_store = ChromaVectorStore.create_local("./kb", "docs")
+from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+from gepa.adapters.generic_rag_adapter import ChromaVectorStore
+
+vector_store = ChromaVectorStore.create_local("./kb", "docs", embedding_function=DefaultEmbeddingFunction())
 
 # Weaviate (production with hybrid search, Docker required)
 vector_store = WeaviateVectorStore.create_local(
@@ -162,17 +161,20 @@ User Query → Query Reformulation → Document Retrieval → Document Reranking
 Perfect for local development, prototyping, and smaller deployments. **No Docker required.**
 
 ```python
+from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
 from gepa.adapters.generic_rag_adapter import ChromaVectorStore
 
 # Local persistence
 vector_store = ChromaVectorStore.create_local(
     persist_directory="./chroma_db",
-    collection_name="documents"
+    collection_name="documents",
+    embedding_function=DefaultEmbeddingFunction(),
 )
 
 # In-memory (testing)
 vector_store = ChromaVectorStore.create_memory(
-    collection_name="test_docs"
+    collection_name="test_docs",
+    embedding_function=DefaultEmbeddingFunction(),
 )
 ```
 
@@ -282,7 +284,7 @@ adapter = GenericRAGAdapter(
 # Higher quality local models
 adapter = GenericRAGAdapter(
     vector_store=vector_store,
-    llm_model="ollama/llama3.1:8b",  # ~5GB RAM - Better quality
+    llm_model="ollama/qwen3.5:9b",  # ~7GB RAM - Better quality
     rag_config=config
 )
 
@@ -293,7 +295,7 @@ result = gepa.optimize(
     valset=validation_data,
     adapter=adapter,
     max_metric_calls=5,  # Small for local testing
-    reflection_llm_model="ollama/llama3.1:8b"
+    reflection_lm="ollama/qwen3.5:9b",
 )
 ```
 
@@ -309,7 +311,7 @@ adapter = GenericRAGAdapter(
 # Anthropic models
 adapter = GenericRAGAdapter(
     vector_store=vector_store,
-    llm_model="claude-3-5-sonnet-20241022",  # Requires ANTHROPIC_API_KEY
+    llm_model="anthropic/claude-sonnet-5-5",  # Requires ANTHROPIC_API_KEY
     rag_config=config
 )
 
@@ -320,7 +322,7 @@ result = gepa.optimize(
     valset=validation_data,
     adapter=adapter,
     max_metric_calls=50,  # Higher for production optimization
-    reflection_llm_model="gpt-4o"
+    reflection_lm="openai/gpt-6.1-sol",
 )
 ```
 
@@ -544,7 +546,7 @@ for i, (trajectory, score) in enumerate(zip(eval_batch.trajectories, eval_batch.
 ### Unified RAG Optimization Script
 We've consolidated all vector database examples into a single, unified script in `src/gepa/examples/rag_adapter/`:
 
-- **[Unified RAG Optimization](examples/rag_adapter/rag_optimization.py)** - One script supporting all vector stores
+- **[Unified RAG Optimization](../../examples/rag_adapter/rag_optimization.py)** - One script supporting all vector stores
   - ChromaDB - Local development, no Docker required
   - Weaviate - Production deployment with hybrid search
   - Qdrant - High performance with advanced filtering  
@@ -552,8 +554,8 @@ We've consolidated all vector database examples into a single, unified script in
   - LanceDB - Serverless, developer-friendly
 
 ### Quick Start Guide
-- **[RAG_GUIDE.md](examples/rag_adapter/RAG_GUIDE.md)** - Comprehensive setup instructions for the unified approach
-- **[requirements-rag.txt](examples/rag_adapter/requirements-rag.txt)** - All vector store dependencies in one file
+- **[RAG_GUIDE.md](../../examples/rag_adapter/RAG_GUIDE.md)** - Comprehensive setup instructions for the unified approach
+- **[requirements-rag.txt](../../examples/rag_adapter/requirements-rag.txt)** - All vector store dependencies in one file
 - **Docker Requirements** - Clear guidance on which vector stores need Docker vs. which don't
 - **Model Recommendations** - Performance expectations and use cases for each database
 
@@ -590,7 +592,7 @@ We welcome contributions! Priority areas:
 4. **Documentation**: Comprehensive docstrings and usage examples
 5. **Testing**: Unit tests for all public methods
 
-See our [contribution guide](CONTRIBUTING.md) for detailed instructions.
+See our [contribution guide](../../../../CONTRIBUTING.md) for detailed instructions.
 
 ## 📄 API Reference
 

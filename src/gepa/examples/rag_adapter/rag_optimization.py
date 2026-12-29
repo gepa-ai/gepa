@@ -29,13 +29,13 @@ Usage:
     python rag_optimization.py --vector-store weaviate
 
     # With specific models
-    python rag_optimization.py --vector-store chromadb --model ollama/llama3.1:8b
+    python rag_optimization.py --vector-store chromadb --model ollama/qwen3.5:9b
 
     # Full optimization run
     python rag_optimization.py --vector-store qdrant --max-iterations 20
 
 Requirements:
-    Base: pip install gepa[rag]
+    Base: pip install gepa litellm tenacity
     ChromaDB: pip install chromadb
     LanceDB: pip install lancedb pyarrow sentence-transformers
     Milvus: pip install pymilvus sentence-transformers
@@ -49,22 +49,18 @@ Prerequisites:
 """
 
 import argparse
-import os
 import sys
 import tempfile
-import warnings
 from pathlib import Path
 from typing import Any
 
-# Suppress all warnings for clean output
-warnings.filterwarnings("ignore")
-os.environ["PYTHONWARNINGS"] = "ignore"
+if __name__ == "__main__":
+    # Allow running the script directly from a source checkout.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-# Add parent directory to path for imports
-sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
-
-import gepa  # noqa: E402
-from gepa.adapters.generic_rag_adapter import GenericRAGAdapter, RAGDataInst  # noqa: E402
+import gepa
+from gepa.adapters.generic_rag_adapter import GenericRAGAdapter, RAGDataInst
+from gepa.lm import LM
 
 # Vector store imports (lazy loaded)
 _vector_stores = {}
@@ -124,41 +120,49 @@ def get_install_command(store_name: str) -> str:
     return commands.get(store_name, "unknown")
 
 
-def create_llm_client(model_name: str):
-    """Create LLM client supporting both Ollama and cloud models."""
-    try:
-        import litellm
+def _is_claude_55(model_name: str) -> bool:
+    # Direct Anthropic and Bedrock share these suffixes. Thinking uses output tokens.
+    return model_name.endswith(("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"))
 
-        litellm.drop_params = True
-        litellm.set_verbose = False
-    except ImportError:
-        raise ImportError("LiteLLM is required. Install with: pip install litellm")
 
-    def llm_client(messages_or_prompt, **kwargs):
+def create_llm_client(model_name: str, *, max_tokens: int | None = None) -> LM:
+    """Use per-call LiteLLM parameters without changing global provider settings."""
+    if max_tokens is None:
+        max_tokens = 4096 if _is_claude_55(model_name) else 400
+    kwargs: dict[str, Any] = {}
+    if model_name.startswith(("ollama/", "ollama_chat/")):
+        kwargs["timeout"] = 300 if max_tokens > 400 else 120
+        if model_name.split("/", 1)[1].startswith("qwen3"):
+            # Otherwise the entire answer budget can go to hidden reasoning.
+            kwargs["reasoning_effort"] = "none"
+    return LM(model_name, max_tokens=max_tokens, **kwargs)
+
+
+class RAGReflectionLM:
+    """Validate proposals and remember failures that GEPA can retry or skip."""
+
+    def __init__(self, model_name: str, max_tokens: int | None = None):
+        if max_tokens is None:
+            max_tokens = 16000 if _is_claude_55(model_name) else 1600
+        self.lm = create_llm_client(model_name, max_tokens=max_tokens)
+        self._succeeded = False
+        self._last_error: str | None = None
+
+    def __call__(self, prompt: str) -> str:
         try:
-            # Handle both string prompts and message lists
-            if isinstance(messages_or_prompt, str):
-                messages = [{"role": "user", "content": messages_or_prompt}]
-            else:
-                messages = messages_or_prompt
+            response = self.lm(prompt).strip()
+            if not response or getattr(response, "finish_reason", None) in {"length", "max_tokens"}:
+                raise ValueError("Empty or truncated reflection. Increase --reflection-max-tokens.")
+        except Exception as exc:
+            self._last_error = str(exc)
+            raise
+        self._succeeded = True
+        return response
 
-            params = {
-                "model": model_name,
-                "messages": messages,
-                "max_tokens": kwargs.get("max_tokens", 400),
-                "temperature": kwargs.get("temperature", 0.1),
-            }
-
-            if "ollama/" in model_name:
-                params["request_timeout"] = 120
-
-            response = litellm.completion(**params)
-            return response.choices[0].message.content.strip()
-
-        except Exception as e:
-            return f"Error: Unable to generate response ({e})"
-
-    return llm_client
+    def raise_if_all_failed(self) -> None:
+        # A small budget or a perfect score can legitimately skip reflection.
+        if not self._succeeded and self._last_error is not None:
+            raise RuntimeError(f"All reflection attempts failed. Last error: {self._last_error}")
 
 
 def create_embedding_function():
@@ -652,7 +656,7 @@ def parse_arguments():
         epilog="""
 Examples:
   python rag_optimization.py --vector-store chromadb
-  python rag_optimization.py --vector-store lancedb --model ollama/llama3.1:8b
+  python rag_optimization.py --vector-store lancedb --model ollama/qwen3.5:9b
   python rag_optimization.py --vector-store qdrant --max-iterations 10
   python rag_optimization.py --vector-store weaviate --model gpt-4o-mini
 
@@ -683,7 +687,12 @@ Supported Vector Stores:
         "--max-iterations",
         type=int,
         default=5,
-        help="GEPA optimization iterations (default: 5, use 0 to skip optimization)",
+        help="Metric call budget (default: 5, use 0 to skip optimization)",
+    )
+    parser.add_argument(
+        "--reflection-max-tokens",
+        type=int,
+        help="Output token budget per reflection (default: 16000 for Claude 5.5, 1600 otherwise)",
     )
     parser.add_argument("--verbose", action="store_true", help="Enable verbose output")
 
@@ -698,9 +707,13 @@ def main():
     print("=" * 60)
     print(f"🗄️ Vector Store: {args.vector_store}")
     print(f"📊 Model: {args.model}")
-    print(f"🔗 Embeddings: {args.embedding_model}")
-    print(f"🔄 Max Iterations: {args.max_iterations}")
+    if args.vector_store == "chromadb":
+        print("🔗 Embeddings: ChromaDB default")
+    else:
+        print(f"🔗 Embeddings: {args.embedding_model}")
+    print(f"🔄 Metric call budget: {args.max_iterations}")
 
+    vector_store = None
     try:
         # Step 1: Setup vector store
         print(f"\n1️⃣ Setting up {args.vector_store} vector store...")
@@ -718,10 +731,9 @@ def main():
 
         # Test LLM
         test_response = llm_client([{"role": "user", "content": "Say 'OK' only."}])
-        if "Error:" not in test_response:
-            print(f"   ✅ LLM connected: {test_response[:30]}...")
-        else:
-            print(f"   ⚠️ LLM issue: {test_response}")
+        if not test_response.strip():
+            raise ValueError("The task model returned no text during the connection test.")
+        print(f"   ✅ LLM connected: {test_response[:30]}...")
 
         # Step 4: Initialize RAG adapter
         print("\n4️⃣ Initializing GenericRAGAdapter...")
@@ -742,57 +754,43 @@ def main():
             llm_model=llm_client,
             embedding_model=args.embedding_model,
             rag_config=rag_config,
+            raise_on_error=True,
         )
 
         # Step 5: Create initial prompts
         print("\n5️⃣ Creating initial prompts...")
         initial_prompts = create_initial_prompts()
 
-        # Step 6: Test initial performance
-        print("\n6️⃣ Testing initial performance...")
-        eval_result = rag_adapter.evaluate(batch=val_data[:1], candidate=initial_prompts, capture_traces=True)
-
-        initial_score = eval_result.scores[0]
-        print(f"   📊 Initial score: {initial_score:.3f}")
-        print(f"   💬 Sample answer: {clean_answer(eval_result.outputs[0]['final_answer'])}")
-
-        # Step 7: Run GEPA optimization
         if args.max_iterations > 0:
-            print(f"\n7️⃣ Running GEPA optimization ({args.max_iterations} iterations)...")
-
+            print("\n6️⃣ Running GEPA optimization...")
+            reflection_lm = RAGReflectionLM(args.model, args.reflection_max_tokens)
             result = gepa.optimize(
                 seed_candidate=initial_prompts,
                 trainset=train_data,
                 valset=val_data,
                 adapter=rag_adapter,
-                reflection_lm=llm_client,
+                reflection_lm=reflection_lm,
                 max_metric_calls=args.max_iterations,
             )
+            reflection_lm.raise_if_all_failed()
 
+            # Compare the seed and best candidate on the same validation set.
+            initial_score = result.val_aggregate_scores[0]
             best_score = result.val_aggregate_scores[result.best_idx]
-            print("   🎉 Optimization complete!")
-            print(f"   🏆 Best score: {best_score:.3f}")
+            print(f"   📊 Initial validation score: {initial_score:.3f}")
+            print(f"   🏆 Best validation score: {best_score:.3f}")
             print(f"   📈 Improvement: {best_score - initial_score:+.3f}")
-            print(f"   🔄 Total iterations: {result.total_metric_calls or 0}")
-
-            # Test optimized prompts
-            print("\n   Testing optimized prompts...")
-            optimized_result = rag_adapter.evaluate(
-                batch=val_data[:1], candidate=result.best_candidate, capture_traces=False
-            )
-            print(f"   💬 Optimized answer: {clean_answer(optimized_result.outputs[0]['final_answer'])}")
-
+            print(f"   🔄 Total metric calls: {result.total_metric_calls}")
+            if result.best_outputs_valset and result.best_outputs_valset.get(0):
+                _, output = result.best_outputs_valset[0][0]
+                print(f"   💬 Best answer for the first validation query: {clean_answer(output['final_answer'])}")
         else:
-            print("\n7️⃣ Skipping optimization (use --max-iterations > 0 to enable)")
+            print("\n6️⃣ Evaluating the seed without optimization...")
+            preview = rag_adapter.evaluate(batch=val_data, candidate=initial_prompts)
+            print(f"   📊 Initial validation score: {sum(preview.scores) / len(preview.scores):.3f}")
+            print(f"   💬 Sample answer: {clean_answer(preview.outputs[0]['final_answer'])}")
 
-        print(f"\n✅ {args.vector_store.title()} RAG optimization completed successfully!")
-
-        # Clean up connections
-        try:
-            if hasattr(vector_store, "client") and hasattr(vector_store.client, "close"):
-                vector_store.client.close()
-        except Exception:
-            pass
+        print(f"\n✅ {args.vector_store.title()} RAG example completed successfully!")
 
     except Exception as e:
         print(f"\n❌ Error: {e}")
@@ -816,6 +814,12 @@ def main():
         print(f"  • Install dependencies: pip install {get_install_command(args.vector_store)}")
 
         return 1
+    finally:
+        try:
+            if hasattr(vector_store, "client") and hasattr(vector_store.client, "close"):
+                vector_store.client.close()
+        except Exception:
+            pass
 
     return 0
 

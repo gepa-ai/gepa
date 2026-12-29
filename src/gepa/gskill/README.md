@@ -8,11 +8,11 @@
 
 gskill learns repository-specific skills for coding agents. On a GitHub repository it automatically discovers the common patterns, structures, and debugging strategies that matter for that repo, then produces a skill file that makes agents better at fixing bugs in it.
 
-It combines [SWE-smith](https://swesmith.com) for task generation and [GEPA's `optimize_anything`](https://gepa-ai.github.io/gepa/) for skill optimization:
+It combines [SWE-smith](https://swesmith.com) for task generation and [GEPA's `optimize_anything`](https://gepa.dev/) for skill optimization:
 
 1. **Generate tasks.** SWE-smith mines real commits from the target repo, introduces bugs, and produces hundreds of verifiable task instances, each with a problem statement, a Docker environment, and tests.
 
-2. **Optimize skills.** GEPA starts with empty skills and runs the agent (mini-SWE-agent + gpt-5-mini on default) on batches of tasks in parallel Docker containers. Pass/fail results, agent traces, and test output go to a reflection model that proposes better skills. Repeat until budget is exhausted.
+2. **Optimize skills.** GEPA starts with empty skills and runs the agent (mini-SWE-agent with `openai/gpt-6.1-terra` by default) on batches of tasks in parallel Docker containers. Pass/fail results, agent traces, and test output go to a reflection model that proposes better skills. Repeat until budget is exhausted.
 
 3. **Deploy.** The output is `best_skills.txt`, injected into the agent's system prompt. Skills transfer directly to other agents without retraining.
 
@@ -24,8 +24,7 @@ It combines [SWE-smith](https://swesmith.com) for task generation and [GEPA's `o
 ## Installation
 
 ```bash
-pip install gepa[full]
-pip install swesmith mini-swe-agent docker python-dotenv
+pip install "gepa[gskill]" "mini-swe-agent==1.17.5" "swebench==4.1.0"
 ```
 
 Set up API keys and Docker:
@@ -46,30 +45,30 @@ python -m swesmith.build_repo.download_images
 
 ```bash
 # Smoke test
-python -m gepa.gskill.train_optimize_anything \
-  --smoke-test --model "gemini/gemini-2.0-flash-exp"
+python -m gepa.gskill.gskill.train_optimize_anything \
+  --smoke-test --model "openai/gpt-6.1-terra"
 
 # Full run
-python -m gepa.gskill.train_optimize_anything \
+python -m gepa.gskill.gskill.train_optimize_anything \
   --repo pygments__pygments \
   --train-size 200 --val-size 50 --test-size 100 \
-  --model gpt-5-mini --reflection-model gpt-5.2-pro \
+  --model openai/gpt-6.1-terra --reflection-model openai/gpt-6.1-sol \
   --workers 6 --max-metric-calls 600 \
   --proposer loop --wandb
 
 # Resume from a previous run
-python -m gepa.gskill.train_optimize_anything \
+python -m gepa.gskill.gskill.train_optimize_anything \
   --resume gepa_results/logs/run_XXXXXXXX
 
 # Pre/post optimization test comparison
-python -m gepa.gskill.train_optimize_anything \
-  --run-testset --repo pygments__pygments --model gpt-5-mini
+python -m gepa.gskill.gskill.train_optimize_anything \
+  --run-testset --repo pygments__pygments --model openai/gpt-6.1-terra
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--repo` | `pygments__pygments` | Target repository in SWE-smith |
-| `--model` | `gpt-5-mini` | Agent model (runs in Docker) |
+| `--model` | `openai/gpt-6.1-terra` | Agent model (runs in Docker) |
 | `--reflection-model` | `gpt-5.2-pro` | Model for reflection/skill proposal |
 | `--workers` | 6 | Parallel Docker containers |
 | `--max-metric-calls` | 600 | Total rollout budget |
@@ -85,7 +84,7 @@ After training, evaluate learned skills on the held-out test set.
 
 ```bash
 # Mini-SWE-agent: with skills vs without (runs both conditions)
-python -m src.evaluate.mini_swe_agent \
+python -m gepa.gskill.gskill.evaluate.mini_swe_agent \
   --config gepa_results/logs/run_xxx/config.json \
   --workers 16
 

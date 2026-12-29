@@ -26,6 +26,8 @@ from swebench.harness.constants import KEY_INSTANCE_ID, LOG_TEST_OUTPUT, RUN_EVA
 from swesmith.harness.utils import run_patch_in_container
 from swesmith.profiles import registry
 
+DEFAULT_TASK_MODEL = "openai/gpt-6.1-terra"
+
 
 class ExistingContainerEnvironment(DockerEnvironment):
     """DockerEnvironment subclass that uses an existing container instead of creating one."""
@@ -135,7 +137,7 @@ class SWEHarness:
         self,
         problem_statement: str,
         skills: str,
-        model_name: str = "gemini/gemini-2.0-flash-exp",
+        model_name: str = DEFAULT_TASK_MODEL,
         config_path: str | None = None,
     ) -> tuple[str, str, dict]:
         """Run the agent in Docker container and return (patch, conversation_trace, metrics).

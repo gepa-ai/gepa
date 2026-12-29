@@ -7,8 +7,8 @@ def make_reflection_lm(model: str) -> LanguageModel:
     """Return a callable that sends prompts to the given LLM and returns text.
 
     Args:
-        model: Model name understood by litellm (e.g. "gpt-4o-mini") or a
-               Gemini model name (e.g. "gemini-1.5-flash").
+        model: Model name understood by litellm (e.g. "openai/gpt-6.1-sol") or a
+               Gemini model name supported by the Gemini API.
     """
     import litellm  # type: ignore
 

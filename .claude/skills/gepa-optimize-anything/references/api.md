@@ -93,7 +93,7 @@ the `max_token_cost` → `engine.max_reflection_cost` cap.
 ```python
 engine_config={
     "reflection": {                     # -> ReflectionConfig
-        "reflection_lm": "anthropic/claude-sonnet-4-6",  # default "openai/gpt-5.1"; see "Proposer LM"
+        "reflection_lm": "anthropic/claude-sonnet-5-5",  # default "openai/gpt-5.1"; see "Proposer LM"
         "reflection_lm_kwargs": {"reasoning_effort": "high"},  # litellm kwargs (temperature, thinking, …)
         "reflection_minibatch_size": 5,  # default: 1 single-task, 3 otherwise
         # "custom_candidate_proposer": ClaudeCodeAgentProposer(...),  # replace the reflection LM with
@@ -123,7 +123,7 @@ engine_config={
 The nested dataclasses live in `gepa.gepa_launcher` (`EngineConfig`, `ReflectionConfig`,
 `TrackingConfig`, `MergeConfig`, `RefinerConfig`); their knobs are documented in the GEPA guides —
 e.g. **candidate-selection**, **acceptance-criterion**, **batch-sampling**, **callbacks**,
-**cost-tracking**, **experiment-tracking** — see <https://gepa-ai.github.io/gepa/guides/>.
+**cost-tracking**, **experiment-tracking** — see <https://gepa.dev/guides/>.
 
 ### `autoresearch` — `engine_config` → `AutoResearchConfig`
 | key | default | meaning |
@@ -169,9 +169,10 @@ optimizer, not as the optimizer. Stops on budget exhaustion, `stop_at_score`, or
 
 ## Proposer LM (not limited to LiteLLM)
 `reflection.reflection_lm` (gepa) accepts either:
-- a **model-id string** resolved through LiteLLM (`"openai/gpt-5.1"` — the default —
-  `"anthropic/claude-sonnet-4-6"`, a Bedrock inference-profile ARN, …); set the provider's
-  credentials, and pass litellm kwargs via `reflection.reflection_lm_kwargs`; or
+- a **model-id string** resolved through LiteLLM. The default `"openai/gpt-5.1"` uses
+  `OPENAI_API_KEY`. For Claude, use `"anthropic/claude-sonnet-5-5"` with `ANTHROPIC_API_KEY`
+  or `"bedrock/us.anthropic.claude-sonnet-5-5"` with AWS credentials and US model access.
+  Pass LiteLLM options through `reflection.reflection_lm_kwargs`.
 - **any object/callable implementing GEPA's LM protocol** — `__call__(prompt) -> str` (a
   `str`-or-messages prompt in, completion text out). This is how you plug a **self-hosted or custom
   inference engine** (vLLM, a local server, your own client) instead of LiteLLM.

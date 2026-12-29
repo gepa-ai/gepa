@@ -5,6 +5,8 @@ Utility functions for graceful stopping of GEPA runs.
 import os
 import signal
 import time
+from decimal import Decimal
+from fractions import Fraction
 from typing import Literal, Protocol, runtime_checkable
 
 from gepa.core.state import GEPAState
@@ -187,7 +189,12 @@ class MaxReflectionCostStopper(StopperProtocol):
 
     def __call__(self, gepa_state: GEPAState) -> bool:
         cost = getattr(self._reflection_lm, "total_cost", 0.0)
-        return cost >= self.max_reflection_cost_usd
+        limit = self.max_reflection_cost_usd
+        if isinstance(cost, (Decimal, Fraction)) and isinstance(limit, float):
+            # A float cap can round up (0.1) or down (0.3). Stop at either its decimal
+            # spelling or the original float value, without rounding the reported cost.
+            return cost >= min(Decimal(str(float(limit))), Decimal.from_float(limit))
+        return cost >= limit
 
 
 class MaxCandidateProposalsStopper(StopperProtocol):

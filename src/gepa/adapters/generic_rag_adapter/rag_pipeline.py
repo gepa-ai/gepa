@@ -76,7 +76,12 @@ class RAGPipeline:
         context = self._synthesize_context(retrieved_docs, query, prompts.get("context_synthesis", ""))
 
         # Step 5: Answer generation
-        answer = self._generate_answer(query, context, prompts.get("answer_generation", ""))
+        metadata = {}
+        try:
+            answer = self._generate_answer(query, context, prompts.get("answer_generation", ""))
+        except Exception as exc:
+            metadata["generation_error"] = str(exc)
+            answer = f"Error generating answer: {exc}"
 
         return {
             "original_query": query,
@@ -85,6 +90,7 @@ class RAGPipeline:
             "synthesized_context": context,
             "generated_answer": answer,
             "metadata": {
+                **metadata,
                 "retrieval_count": len(retrieved_docs),
                 "total_tokens": self._estimate_token_count(context + answer),
                 "vector_store_type": self.vector_store.get_collection_info().get("vector_store_type", "unknown"),
@@ -213,15 +219,14 @@ class RAGPipeline:
             {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {query}"},
         ]
 
-        try:
-            if callable(self.llm_client):
-                response = self.llm_client(messages)
-            else:
-                response = self.llm_client.completion(messages=messages).choices[0].message.content
+        if callable(self.llm_client):
+            response = self.llm_client(messages)
+        else:
+            response = self.llm_client.completion(messages=messages).choices[0].message.content
 
-            return response.strip() if response else "I couldn't generate an answer based on the provided context."
-        except Exception as e:
-            return f"Error generating answer: {e!s}"
+        if not response or not response.strip():
+            raise ValueError("The model returned an empty answer.")
+        return response.strip()
 
     def _default_embedding_function(self, text: str) -> list[float]:
         """Default embedding function using litellm."""

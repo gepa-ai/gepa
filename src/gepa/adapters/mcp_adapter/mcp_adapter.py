@@ -19,7 +19,7 @@ from gepa.core.adapter import EvaluationBatch, GEPAAdapter
 try:
     from mcp import StdioServerParameters  # type: ignore[import-untyped]
 except ImportError as e:
-    raise ImportError("MCP Python SDK is required. Install it with: pip install mcp") from e
+    raise ImportError("MCP Python SDK is required. Install it with: pip install 'mcp<2'") from e
 
 from .mcp_client import create_mcp_client
 

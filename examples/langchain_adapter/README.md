@@ -20,8 +20,10 @@ GEPA's `langchain` extra contains only `langchain` + `langchain-core`. To run th
    `init_chat_model("openai:gpt-4o-mini")` will raise an ImportError naming the
    missing package if you skip this step.
 
-3. Export your API key in the shell. The default models are `openai:gpt-4o-mini`
-   (task) and `openai:gpt-5-mini` (reflection), so:
+3. Export your API key in the shell. All examples use `openai:gpt-6.1-sol` for
+   reflection. AIME uses `openai:gpt-6.1-terra` with low reasoning effort for
+   the task, big number arithmetic uses `openai:gpt-4.1-mini`, and the other
+   examples use `openai:gpt-4o-mini`.
 
    ```bash
    export OPENAI_API_KEY=sk-...
@@ -71,7 +73,7 @@ is a top-level `reasoning` kwarg:
 ```bash
 uv run python examples/langchain_adapter/pair_sum_product.py \
   --task-model openrouter:openai/gpt-4o-mini \
-  --reflection-model openrouter:openai/gpt-5-mini \
+  --reflection-model openrouter:openai/gpt-6.1-sol \
   --reflection-model-kwargs '{"reasoning":{"effort":"medium"}}'
 ```
 

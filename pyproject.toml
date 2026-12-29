@@ -15,7 +15,7 @@ authors = [
   { name = "Lakshya A Agrawal", email = "lakshyaaagrawal@berkeley.edu" }
 ]
 license = { text = "MIT" }
-requires-python = ">=3.10, <3.15"
+requires-python = ">=3.10, <3.16"
 
 dependencies = []
 
@@ -107,6 +107,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 gepa = ["py.typed"]
+"gepa.gskill.gskill" = ["mini_swe_agent_config/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
