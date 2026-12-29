@@ -398,7 +398,7 @@ class GEPAState(Generic[RolloutOutput, DataId]):
         if parent:
             os.makedirs(parent, exist_ok=True)
         tmp_path = target_path + ".tmp"
-        with open(tmp_path, "w") as f:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(data)
         os.replace(tmp_path, target_path)
 
@@ -610,15 +610,16 @@ class GEPAState(Generic[RolloutOutput, DataId]):
                 elif "proposed_candidate" in entry and isinstance(entry["proposed_candidate"], dict):
                     components = entry["proposed_candidate"]
 
+                subsample = entry.get("accepted_subsamples", {}).get(iter_id, entry)
                 meta: dict[str, Any] = {
                     "iteration_id": iter_id,
                     "trace_i": trace_i,
                     "accepted": bool(accepted) if accepted is not None else None,
                     "parent_iteration_ids": parent_iter_ids,
                     "candidate_idx": candidate_idx,
-                    "subsample_ids": entry.get("subsample_ids"),
-                    "subsample_scores_before": entry.get("subsample_scores"),
-                    "subsample_scores_after": entry.get("new_subsample_scores"),
+                    "subsample_ids": subsample.get("subsample_ids"),
+                    "subsample_scores_before": subsample.get("subsample_scores"),
+                    "subsample_scores_after": subsample.get("new_subsample_scores"),
                 }
                 val_subscores: dict[DataId, float] | None = None
                 if candidate_idx is not None and candidate_idx < len(self.prog_candidate_val_subscores):
