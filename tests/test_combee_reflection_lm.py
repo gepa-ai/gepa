@@ -1486,6 +1486,45 @@ def test_single_job_reflect_batches_map_wave():
     assert batched_lm.prompts == sequential_lm.prompts
 
 
+@pytest.mark.parametrize("batch_reflection", [True, False])
+def test_single_job_sequential_retry_is_cost_and_result_transparent(batch_reflection):
+    """The default single-proposal path calls reflect() once per iteration and,
+    after a failure, once more (_propose_texts_batch_safe). Without a batched
+    transport the retry must still reuse the paid map calls and the restored
+    shuffle, as it does for batch-capable LMs and for reflect_many."""
+
+    class ContentLM:
+        def __init__(self, fail_at=None):
+            self.fail_at = fail_at
+            self.calls = 0
+            self.completions = 0
+
+        def __call__(self, prompt):
+            self.calls += 1
+            if self.calls == self.fail_at:
+                raise RuntimeError("transient outage")
+            self.completions += 1
+            return f"```\nR{hash(str(prompt)) % 99991}\n```"
+
+    job = ({"comp": "X"}, {"comp": RECORDS9}, ["comp"])
+    flaky_lm = ContentLM(fail_at=4)  # the reduce call, after k=3 paid maps
+    flaky = ComBEEReflectionLM(flaky_lm, rng=random.Random(5), batch_reflection=batch_reflection)
+
+    with pytest.raises(RuntimeError):
+        flaky.reflect(*job)
+    retry, _ = flaky.reflect(*job)
+
+    clean_lm = ContentLM()
+    clean = ComBEEReflectionLM(clean_lm, rng=random.Random(5), batch_reflection=batch_reflection)
+    clean_proposal, _ = clean.reflect(*job)
+
+    assert clean_lm.completions == 4
+    assert flaky_lm.completions == 4, f"paid {flaky_lm.completions} completions (clean run pays 4)"
+    assert flaky_lm.calls == 5  # includes the one failed, unpaid invocation
+    assert retry.new_texts == clean_proposal.new_texts
+    assert retry.prompts == clean_proposal.prompts
+
+
 def test_batched_map_discards_only_malformed_outputs():
     class PartiallyMalformedBatchLM:
         def __init__(self):
