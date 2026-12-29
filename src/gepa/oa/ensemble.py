@@ -613,8 +613,10 @@ def optimize_adaptive_sequential_with_server(
             result_cost = float(result.metadata.get("adapter_cost", 0.0))
             adapter_cost += result_cost
 
+            # improvement_epsilon only decides what counts as a plateau; the
+            # running best is the best result seen, however small the gain.
             improved = result.best_score > before_best + improvement_epsilon
-            if best_so_far is None or result.best_score > best_so_far.best_score + improvement_epsilon:
+            if best_so_far is None or result.best_score > best_so_far.best_score:
                 best_so_far = result
 
             if improved:

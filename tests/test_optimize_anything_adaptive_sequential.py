@@ -120,6 +120,38 @@ class OptimizeAnythingAdaptiveSequentialTests(unittest.TestCase):
         self.assertEqual(server.budget.used, 2)
         self.assertEqual(result.metadata["adaptive_stop_reason"], "scheduler_stopped")
 
+    def test_running_best_keeps_improvements_smaller_than_epsilon(self) -> None:
+        server = EvalServer(
+            Task(name="task", seed_candidate="seed"),
+            _evaluate,
+            BudgetTracker(max_evals=3),
+            max_concurrency=1,
+        )
+        scores = {"seed+": 0.54, "seed++": 0.58, "seed+++": 0.62}
+        seeds: list[str] = []
+
+        def fake_optimize(active_server, cfg):
+            seed = active_server.task.seed_candidate
+            seeds.append(seed)
+            active_server.evaluate(seed + "+")
+            return SimpleNamespace(best_candidate=seed + "+", best_score=scores[seed + "+"], metadata={})
+
+        with patch("gepa.oa.ensemble.optimize_anything_with_server", side_effect=fake_optimize):
+            result = optimize_adaptive_sequential_with_server(
+                server,
+                [OptimizeAnythingConfig(engine="gepa")],
+                plateau_evals=1,
+                improvement_epsilon=0.05,
+            )
+
+        # Each slice beats the running best by 0.04, less than improvement_epsilon:
+        # a plateau for switching purposes, but still the best candidate seen.
+        self.assertEqual(seeds, ["seed", "seed+", "seed++"])
+        self.assertEqual(result.best_candidate, "seed+++")
+        self.assertEqual(result.best_score, 0.62)
+        self.assertEqual(result.metadata["best_stage_score"], 0.62)
+        self.assertEqual([entry["improved"] for entry in result.metadata["adaptive_schedule"]], [True, False, False])
+
     def test_convenience_wrapper_shares_one_server_and_scores_test_outside_budget(self) -> None:
         servers: list[EvalServer] = []
         calls: list[tuple[str, str | None]] = []
