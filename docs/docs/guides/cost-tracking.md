@@ -89,6 +89,12 @@ config = oa.GEPAConfig(
 )
 ```
 
-This reads `lm.total_cost` at each iteration. For plain callables (which report cost as `0.0`), the stopper never triggers — it only stops on costs the LM actually reports.
+This reads `lm.total_cost` at each iteration. When a `custom_candidate_proposer` in `gepa.optimize()` reports a
+real-valued `total_cost` from the start, the budget uses the proposer's spend. Otherwise it uses the reflection LM's counter.
+A plain callable that always reports `0.0` cannot trigger a positive budget on its own.
+
+For `Decimal` or `Fraction` counters, reaching either the float limit or its decimal spelling stops the run.
+For example, two charges of `Decimal("0.05")` reach a `0.1` budget. The check runs between iterations,
+so a single proposal can still take the total over the limit.
 
 `max_reflection_cost` can be combined with `max_metric_calls` — optimization stops when either budget is reached first.

@@ -1,4 +1,7 @@
 import re
+from decimal import Decimal
+from enum import Enum
+from fractions import Fraction
 from unittest.mock import Mock
 
 import pytest
@@ -205,3 +208,55 @@ def test_none_seed_candidate():
             max_metric_calls=2,
             reflection_minibatch_size=1,
         )
+
+
+class _Budget(float, Enum):
+    QUARTER = 0.25
+
+
+@pytest.mark.parametrize("proposer_cost_mode", ["reported", "missing", "boolean"])
+@pytest.mark.parametrize(
+    ("increment", "limit", "calls"),
+    [
+        (0.25, 0.5, 2),
+        (Decimal("0.25"), 0.5, 2),
+        (Decimal("0.125"), _Budget.QUARTER, 2),
+        (Decimal("0.05"), 0.1, 2),
+        (Fraction(1, 20), 0.1, 2),
+        (Fraction.from_float(0.3), 0.3, 1),
+        (Decimal("0.04999999999999999999"), 0.1, 3),
+    ],
+)
+def test_reflection_cost_budget_with_custom_candidate_proposer(proposer_cost_mode, increment, limit, calls):
+    cost_meter = Mock(total_cost=increment * 0)
+
+    class Proposer:
+        def __init__(self):
+            self.calls = 0
+
+        @property
+        def total_cost(self):
+            return False if proposer_cost_mode == "boolean" else cost_meter.total_cost
+
+        def propose(self, candidate, reflective_dataset, components):
+            self.calls += 1
+            cost_meter.total_cost += increment
+            return dict.fromkeys(components, f"revision {self.calls}")
+
+        __call__ = propose
+
+    proposer = Proposer()
+    optimize(
+        seed_candidate={"instructions": "seed"},
+        trainset=[{"input": "question", "answer": "correct", "additional_context": {}}],
+        task_lm=Mock(return_value="wrong"),
+        custom_candidate_proposer=proposer.propose if proposer_cost_mode == "missing" else proposer,
+        reflection_lm=Mock(total_cost=0.0) if proposer_cost_mode == "reported" else cost_meter,
+        max_reflection_cost=limit,
+        max_metric_calls=20,
+        reflection_minibatch_size=1,
+        display_progress_bar=False,
+    )
+
+    assert proposer.calls == calls
+    assert cost_meter.total_cost == calls * increment
