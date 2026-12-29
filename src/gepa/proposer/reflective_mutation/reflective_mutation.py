@@ -36,7 +36,7 @@ from gepa.proposer.reflective_mutation.base import (
     LanguageModel,
     ReflectionComponentSelector,
 )
-from gepa.proposer.reflective_mutation.reflection_lm import BatchReflectionLM, ReflectionLM, StatelessReflectionLM
+from gepa.proposer.reflective_mutation.reflection_lm import ReflectionLM, StatelessReflectionLM, should_use_reflect_many
 from gepa.strategies.batch_sampler import BatchSampler
 from gepa.strategies.instruction_proposal import InstructionProposalSignature
 from gepa.strategies.proposal_sampling import ProposalTask, SamplingStrategy, SingleMutationSampling
@@ -201,14 +201,11 @@ class ReflectiveMutationProposer:
     ) -> list[tuple[dict[str, str], dict[str, str | list[dict[str, Any]]], dict[str, str], dict[str, Any]] | None]:
         """Propose new texts for many tasks, batching the reflection LM calls.
 
-        ReflectionLM implementations that provide ``reflect_many`` (e.g. the
-        stateless default, which issues one ``litellm.batch_completion``
-        covering every task/component) are batched; implementations that only
-        provide ``reflect()`` are called once per task. When an adapter
-        proposer or custom proposer owns the call, fall back to one invocation
-        per task — their batching, if any, is their concern. ``metadatas`` is
-        index-aligned with ``jobs`` and forwarded per task on that fallback
-        path (custom proposers receive it via ``metadata=``).
+        Use ``reflect_many`` for batch strategies. The default reflector runs
+        plain callables one job at a time so a later failure cannot discard
+        earlier results. Adapter and custom proposers also run once per job.
+        Custom proposers receive the corresponding entry in ``metadatas``
+        via ``metadata=`` when their signature accepts it.
         """
         mds = metadatas if metadatas is not None else [None] * len(jobs)
         out: list[
@@ -220,7 +217,7 @@ class ReflectiveMutationProposer:
                 len(jobs) > 1
                 and self.adapter.propose_new_texts is None
                 and self.custom_candidate_proposer is None
-                and isinstance(self._reflection_lm, BatchReflectionLM)
+                and should_use_reflect_many(self._reflection_lm)
             ):
                 results = list(self._reflection_lm.reflect_many(jobs))
                 if len(results) != len(jobs):
