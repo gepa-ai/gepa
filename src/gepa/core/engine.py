@@ -874,25 +874,25 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
             }
         )
 
-        # Log base program score using the same metric names as subsequent iterations
-        # so they appear on the same charts in wandb/mlflow
         base_val_avg, base_val_coverage = state.get_program_average_val_subset(0)
-        pareto_scores = list(state.pareto_front_valset.values())
-        base_pareto_avg = sum(pareto_scores) / len(pareto_scores) if pareto_scores else base_val_avg
-        self.experiment_tracker.log_metrics(
-            {
-                "val_program_average": base_val_avg,
-                "best_score_on_valset": base_val_avg,
-                "val_evaluated_count_new_program": base_val_coverage,
-                "val_total_count": len(valset),
-                "total_metric_calls": state.total_num_evals,
-                "valset_pareto_front_agg": base_pareto_avg,
-                "new_program_idx": 0,
-                "linear_pareto_front_program_idx": 0,
-                "best_program_as_per_agg_score_valset": 0,
-            },
-            step=state.i + 1,
-        )
+        # Replaying the seed at a checkpoint step would report it as the current best.
+        if seed_valset_evaluation is not None:
+            pareto_scores = list(state.pareto_front_valset.values())
+            base_pareto_avg = sum(pareto_scores) / len(pareto_scores) if pareto_scores else base_val_avg
+            self.experiment_tracker.log_metrics(
+                {
+                    "val_program_average": base_val_avg,
+                    "best_score_on_valset": base_val_avg,
+                    "val_evaluated_count_new_program": base_val_coverage,
+                    "val_total_count": len(valset),
+                    "total_metric_calls": state.total_num_evals,
+                    "valset_pareto_front_agg": base_pareto_avg,
+                    "new_program_idx": 0,
+                    "linear_pareto_front_program_idx": 0,
+                    "best_program_as_per_agg_score_valset": 0,
+                },
+                step=state.i + 1,
+            )
 
         self.logger.log(
             f"Iteration {state.i + 1}: Base program full valset score: {base_val_avg} "
