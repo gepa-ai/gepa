@@ -159,6 +159,11 @@ class TestSelectionStrategies:
         accepted = strategy.select(proposals, mock_state, criterion)
         assert len(accepted) == 0
 
+    @pytest.mark.parametrize("k", [0, -1])
+    def test_top_k_improvements_rejects_nonpositive_k(self, k):
+        with pytest.raises(ValueError, match="k must be positive"):
+            TopKImprovements(k=k)
+
     def test_top_k_improvements(self, mock_state):
         strategy = TopKImprovements(k=2)
         criterion = StrictImprovementAcceptance()
@@ -390,7 +395,9 @@ def test_selection_dropped_rejection_reason_is_truthful():
     logged: list[str] = []
     mock_engine.logger.log = lambda m: logged.append(m)
     events: list[dict] = []
-    mock_engine.callbacks = [type("Cb", (), {"on_candidate_rejected": staticmethod(lambda e: events.append(dict(e)))})()]
+    mock_engine.callbacks = [
+        type("Cb", (), {"on_candidate_rejected": staticmethod(lambda e: events.append(dict(e)))})()
+    ]
 
     GEPAEngine._report_rejected_proposal(mock_engine, proposal, 3, MagicMock(), dropped_by_selection=True)
 
