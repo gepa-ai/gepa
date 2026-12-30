@@ -2,6 +2,7 @@
 # https://github.com/gepa-ai/gepa
 
 import json
+import math
 import os
 import traceback
 from collections.abc import Sequence
@@ -1028,7 +1029,13 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
                                 ),
                             )
 
-                            if new_sum >= max(parent_sums):
+                            # Same float-tie tolerance as the built-in acceptance
+                            # criteria (issue #578): a merge whose sum only differs
+                            # from the best parent by rounding still counts as a tie.
+                            max_parent_sum = max(parent_sums)
+                            if new_sum >= max_parent_sum or math.isclose(
+                                new_sum, max_parent_sum, rel_tol=1e-9, abs_tol=1e-9
+                            ):
                                 # ACCEPTED: consume one merge attempt and record it
                                 new_idx, _ = self._run_full_eval_and_add(
                                     new_program=proposal.candidate,

@@ -73,6 +73,19 @@ class TestStrictImprovementAcceptance:
         proposal = _make_proposal([0.5, 0.3], [0.5, 0.3001])
         assert criterion.should_accept(proposal, mock_state) is True
 
+    def test_rejects_rounding_tie(self, mock_state):
+        # Equal-valued sums whose floats differ in the last bit under both
+        # ``sum`` and ``math.fsum`` (issue #578): a mathematical tie must not
+        # be accepted as a strict improvement.
+        criterion = StrictImprovementAcceptance()
+        proposal = _make_proposal([2 / 3, 2 / 3, 1], [1, 1, 1 / 3])
+        assert criterion.should_accept(proposal, mock_state) is False
+
+    def test_zero_tolerances_recover_exact_comparison(self, mock_state):
+        criterion = StrictImprovementAcceptance(rel_tol=0, abs_tol=0)
+        proposal = _make_proposal([2 / 3, 2 / 3, 1], [1, 1, 1 / 3])
+        assert criterion.should_accept(proposal, mock_state) is True
+
 
 class TestImprovementOrEqualAcceptance:
     def test_accepts_improvement(self, mock_state):
@@ -88,6 +101,18 @@ class TestImprovementOrEqualAcceptance:
     def test_rejects_worse_scores(self, mock_state):
         criterion = ImprovementOrEqualAcceptance()
         proposal = _make_proposal([0.5, 0.3], [0.4, 0.2])
+        assert criterion.should_accept(proposal, mock_state) is False
+
+    def test_accepts_rounding_tie(self, mock_state):
+        # Equal-valued sums whose floats differ in the last bit (issue #578):
+        # a mathematical tie must still be accepted as an equal move.
+        criterion = ImprovementOrEqualAcceptance()
+        proposal = _make_proposal([1, 1, 1 / 3], [2 / 3, 2 / 3, 1])
+        assert criterion.should_accept(proposal, mock_state) is True
+
+    def test_zero_tolerances_recover_exact_comparison(self, mock_state):
+        criterion = ImprovementOrEqualAcceptance(rel_tol=0, abs_tol=0)
+        proposal = _make_proposal([1, 1, 1 / 3], [2 / 3, 2 / 3, 1])
         assert criterion.should_accept(proposal, mock_state) is False
 
 
