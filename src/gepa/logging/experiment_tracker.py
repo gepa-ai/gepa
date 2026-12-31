@@ -205,6 +205,7 @@ class ExperimentTracker:
                         self._mlflow_client.log_param(self._mlflow_run_id, k, v)
                 else:
                     import mlflow  # type: ignore
+
                     mlflow.log_params(str_params)
             except Exception as e:
                 print(f"Warning: Failed to log config to mlflow: {e}")
@@ -242,6 +243,7 @@ class ExperimentTracker:
                             self._mlflow_client.log_metric(self._mlflow_run_id, k, v, step=step or 0)
                     else:
                         import mlflow  # type: ignore
+
                         mlflow.log_metrics(numeric_metrics, step=step)
             except Exception as e:
                 print(f"Warning: Failed to log to mlflow: {e}")
@@ -275,6 +277,7 @@ class ExperimentTracker:
                             self._mlflow_client.log_param(self._mlflow_run_id, f"summary/{k}", v)
                 else:
                     import mlflow  # type: ignore
+
                     if numeric:
                         mlflow.log_metrics(numeric)
                     if text:
@@ -300,11 +303,21 @@ class ExperimentTracker:
                 # the same commit cycle (commit=False overwrites the pending
                 # dict, so a single-row table would replace the previous one).
                 key = self._p(table_name)
-                if key not in self._wandb_table_rows:
-                    self._wandb_table_rows[key] = (columns, list(data))
+                all_columns, all_rows = self._wandb_table_rows.get(key, (columns, []))
+                if columns == all_columns:
+                    all_rows.extend(data)
                 else:
-                    self._wandb_table_rows[key][1].extend(data)
-                all_columns, all_rows = self._wandb_table_rows[key]
+                    # Partial validation can introduce new IDs or different objectives.
+                    # Keep existing columns in place and align incoming scores by name.
+                    merged = list(dict.fromkeys([*all_columns, *columns]))
+                    padding = [None] * (len(merged) - len(all_columns))
+                    if padding:
+                        all_rows = [row + padding for row in all_rows]
+                    all_columns = merged
+                    for row in data:
+                        values = dict(zip(columns, row, strict=True))
+                        all_rows.append([values.get(name) for name in all_columns])
+                self._wandb_table_rows[key] = (all_columns, all_rows)
                 # wandb.Table takes invariant list[ColumnKey] (str | int) and
                 # list[InputRow] (Iterable[Any]). list[str] / list[list[Any]]
                 # are the values we store; cast only adjusts the static types.
@@ -360,6 +373,7 @@ class ExperimentTracker:
                     self._mlflow_client.log_artifact(self._mlflow_run_id, tmp_path, artifact_path=self._p(key))
                 else:
                     import mlflow  # type: ignore
+
                     mlflow.log_artifact(tmp_path, artifact_path=self._p(key))
             except Exception as e:
                 print(f"Warning: Failed to log HTML to mlflow: {e}")
