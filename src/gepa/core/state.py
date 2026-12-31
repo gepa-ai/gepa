@@ -271,6 +271,9 @@ class GEPAState(Generic[RolloutOutput, DataId]):
     # Core GEPA never inspects this; adapters read/write via get_adapter_state()/set_adapter_state().
     adapter_state: dict[str, Any]
 
+    # Seed and position of the shared strategy RNG. Older checkpoints have no snapshot.
+    strategy_rng_state: tuple[int, tuple[Any, ...]] | None = None
+
     def __init__(
         self,
         seed_candidate: dict[str, str],

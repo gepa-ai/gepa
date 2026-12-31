@@ -3,6 +3,7 @@
 
 import json
 import os
+import random
 import traceback
 from collections.abc import Sequence
 from typing import Any, Generic
@@ -155,6 +156,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         selection_strategy: SelectionStrategy | None = None,
         # Evaluation caching (stored in state, passed here for initialization)
         evaluation_cache: EvaluationCache[RolloutOutput, DataId] | None = None,
+        rng: random.Random | None = None,
     ):
         self.logger = logger
         self.run_dir = run_dir
@@ -188,6 +190,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
 
         self.perfect_score = perfect_score
         self.seed = seed
+        self.rng = rng
         self.experiment_tracker = experiment_tracker
 
         self.reflective_proposer = reflective_proposer
@@ -209,6 +212,16 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         self.raise_on_exception = raise_on_exception
         self.val_evaluation_policy: EvaluationPolicy[DataId, DataInst] = (
             val_evaluation_policy if val_evaluation_policy is not None else FullEvaluationPolicy()
+        )
+
+    def _save_state(self, state: GEPAState) -> None:
+        if self.run_dir is not None and self.rng is not None:
+            state.strategy_rng_state = (self.seed, self.rng.getstate())
+        self._sync_adapter_state_to_state(state)
+        state.save(
+            self.run_dir,
+            use_cloudpickle=self.use_cloudpickle,
+            write_agent_state=self.write_agent_state,
         )
 
     def _sync_adapter_state_to_state(self, state: GEPAState) -> None:
@@ -855,6 +868,11 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         # Restore adapter state from persisted state (only has effect on resume)
         self._sync_state_to_adapter(state)
 
+        # Strategies already hold this generator. Restore it in place unless the seed changed.
+        saved_rng = state.strategy_rng_state
+        if self.rng is not None and saved_rng is not None and saved_rng[0] == self.seed:
+            self.rng.setstate(saved_rng[1])
+
         # Log base program score
         # Log run configuration
         self.experiment_tracker.log_config(
@@ -974,12 +992,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
             iteration_started = False
             evals_before_iteration = state.total_num_evals
             try:
-                self._sync_adapter_state_to_state(state)
-                state.save(
-                    self.run_dir,
-                    use_cloudpickle=self.use_cloudpickle,
-                    write_agent_state=self.write_agent_state,
-                )
+                self._save_state(state)
                 notify_callbacks(
                     self.callbacks,
                     "on_state_saved",
@@ -1136,12 +1149,7 @@ class GEPAEngine(Generic[DataId, DataInst, Trajectory, RolloutOutput]):
         if self.display_progress_bar and progress_bar is not None:
             progress_bar.close()
 
-        self._sync_adapter_state_to_state(state)
-        state.save(
-            self.run_dir,
-            use_cloudpickle=self.use_cloudpickle,
-            write_agent_state=self.write_agent_state,
-        )
+        self._save_state(state)
 
         # Notify optimization end
         best_candidate_idx = self.val_evaluation_policy.get_best_program(state)
