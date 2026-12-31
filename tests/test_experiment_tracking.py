@@ -167,6 +167,30 @@ class TestExperimentTrackerIntegration:
         assert not tracker.is_active()
 
     @pytest.mark.skipif(not has_wandb(), reason="wandb not available")
+    def test_wandb_table_keeps_rows_when_validation_coverage_grows(self):
+        tracker = ExperimentTracker(use_wandb=True)
+        with patch("wandb.log") as log:
+            tracker.log_table("valset_scores", ["candidate_idx", "2"], [[1, 0.2]])
+            # A newly evaluated ID can sort before one already in the table.
+            tracker.log_table("valset_scores", ["candidate_idx", "10", "2"], [[2, 0.8, 0.3]])
+
+        table = log.call_args.args[0]["valset_scores"]
+        assert table.columns == ["candidate_idx", "2", "10"]
+        assert table.data == [[1, 0.2, None], [2, 0.3, 0.8]]
+
+    @pytest.mark.skipif(not has_wandb(), reason="wandb not available")
+    def test_wandb_table_aligns_scores_by_objective_name(self):
+        tracker = ExperimentTracker(use_wandb=True)
+        with patch("wandb.log") as log:
+            tracker.log_table("objective_scores", ["candidate_idx", "quality"], [[1, 0.9]])
+            tracker.log_table("objective_scores", ["candidate_idx", "speed"], [[2, 0.4]])
+            tracker.log_table("objective_scores", ["candidate_idx", "quality"], [[3, 0.0]])
+
+        table = log.call_args.args[0]["objective_scores"]
+        assert table.columns == ["candidate_idx", "quality", "speed"]
+        assert table.data == [[1, 0.9, None], [2, None, 0.4], [3, 0.0, None]]
+
+    @pytest.mark.skipif(not has_wandb(), reason="wandb not available")
     def test_wandb_offline_initialization(self, mock_wandb, temp_dir):
         """Test wandb initialization in offline mode."""
         tracker = ExperimentTracker(
