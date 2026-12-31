@@ -487,6 +487,7 @@ def optimize(
         seed_candidate=seed_candidate,
         perfect_score=perfect_score,
         seed=seed,
+        rng=rng,
         reflective_proposer=reflective_proposer,
         merge_proposer=merge_proposer,
         frontier_type=frontier_type,

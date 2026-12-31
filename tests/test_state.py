@@ -966,6 +966,30 @@ class _CountingAdapter:
         return dict.fromkeys(components_to_update, f"weight={weight + 1}")
 
 
+def test_resume_preserves_seeded_parent_selection(tmp_path):
+    def run(path, iterations):
+        return gepa.optimize(
+            seed_candidate={"system_prompt": "weight=0"},
+            # One example rules out any difference in minibatch order.
+            trainset=[{"id": 0, "difficulty": 10}],
+            valset=[{"id": 1, "difficulty": 10}],
+            adapter=_CountingAdapter(),
+            reflection_minibatch_size=1,
+            candidate_selection_strategy="epsilon_greedy",
+            stop_callbacks=[lambda state: state.i + 1 >= iterations],
+            run_dir=str(path),
+            seed=2,
+        )
+
+    uninterrupted = run(tmp_path / "full", 5)
+    run(tmp_path / "split", 2)
+    resumed = run(tmp_path / "split", 5)
+
+    assert resumed.parents == uninterrupted.parents
+    assert resumed.candidates == uninterrupted.candidates
+    assert resumed.val_aggregate_scores == uninterrupted.val_aggregate_scores
+
+
 def test_resume_skips_seed_valset_evaluation(run_dir):
     """Resuming from a saved gepa_state.bin must not re-evaluate the seed candidate on the valset."""
     trainset = [{"id": i, "difficulty": i + 2} for i in range(3)]
