@@ -172,6 +172,46 @@ End text
         assert result.text is None
         assert result.error == "reflection output is empty"
 
+    @pytest.mark.parametrize(
+        "reasoning",
+        [
+            "<think>\nThe current prompt is ```Answer.``` Draft:\n```\nAnswer with units.\n```\nLooks good.\n</think>\n\n",
+            "\n<think>Try ```a draft```</think>\n<think>Or ```another```</think>\n",
+            "<think></think>\n",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "answer",
+        ["```\nAlways include units.\n```", "~~~\nAlways include units.\n~~~", "Always include units."],
+    )
+    def test_reasoning_before_the_answer_is_not_part_of_the_proposal(self, reasoning, answer):
+        """Fences inside an inline reasoning block must not be read as the start of the instruction."""
+        result = parse_proposal(InstructionProposalSignature, reasoning + answer)
+
+        assert result.text == "Always include units."
+
+    def test_reasoning_tags_inside_the_proposal_are_kept(self):
+        instruction = "Write your reasoning in <think>...</think> first.\nThen answer."
+        result = parse_proposal(InstructionProposalSignature, f"<think>Keep the tags.</think>\n```\n{instruction}\n```")
+
+        assert result.text == instruction
+
+    @pytest.mark.parametrize(
+        "lm_output,error",
+        [
+            (
+                LMOutput("<think>Draft: ```a```</think>\n```\nThe instruction was cut", finish_reason="length"),
+                "incomplete",
+            ),
+            ("<think>Draft: ```a```</think>\n", "empty"),
+        ],
+    )
+    def test_fences_in_reasoning_do_not_hide_a_missing_proposal(self, lm_output, error):
+        result = parse_proposal(InstructionProposalSignature, lm_output)
+
+        assert result.text is None
+        assert result.error is not None and error in result.error
+
     def test_legacy_extractor_raises_only_at_its_hard_fail_boundary(self):
         with pytest.raises(InstructionProposalError, match="incomplete"):
             InstructionProposalSignature.output_extractor("<think>unfinished")
