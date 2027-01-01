@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 if TYPE_CHECKING:
@@ -151,13 +152,20 @@ def candidate_tree_html_from_data(
             "role": role,
             "components": dict(sorted(candidate.items())),
         }
-        nodes_json_parts.append(json.dumps(node_data))
+        nodes_json_parts.append(json.dumps(node_data).replace("</", "<\\/").replace("<!--", "\\u003c!--"))
 
     nodes_json = "[" + ",\n".join(nodes_json_parts) + "]"
     dot_string = candidate_tree_dot_from_data(candidates, parents, val_scores, pareto_front_programs)
-    dot_escaped = dot_string.replace("\\", "\\\\").replace("`", "\\`").replace("${", "\\${")
+    dot_escaped = (
+        dot_string.replace("\\", "\\\\")
+        .replace("`", "\\`")
+        .replace("${", "\\${")
+        .replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+    )
 
-    return _HTML_TEMPLATE.replace("__DOT_STRING__", dot_escaped).replace("__NODES_JSON__", nodes_json)
+    replacements = {"__DOT_STRING__": dot_escaped, "__NODES_JSON__": nodes_json}
+    return re.sub(r"__DOT_STRING__|__NODES_JSON__", lambda m: replacements[m.group(0)], _HTML_TEMPLATE)
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +257,10 @@ NODES.forEach(n => { nodeMap[n.idx] = n; });
 let pinnedIdx = null;   // non-null when tooltip is click-pinned (scrollable)
 let hoverIdx = null;    // non-null when hovering over a node
 
+function escapeHtml(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
 function renderTooltip(idx) {
   const n = nodeMap[idx];
   if (!n) return "";
@@ -259,8 +271,7 @@ function renderTooltip(idx) {
 
   let comps = "";
   for (const [name, text] of Object.entries(n.components)) {
-    const escaped = text.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-    comps += '<div class="tt-comp-name">' + name + '</div><div class="tt-comp-text">' + escaped + '</div>';
+    comps += '<div class="tt-comp-name">' + escapeHtml(name) + '</div><div class="tt-comp-text">' + escapeHtml(text) + '</div>';
   }
 
   return '<div class="tt-header">Candidate ' + n.idx + roleBadge + '</div>' +
