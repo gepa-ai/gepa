@@ -621,13 +621,14 @@ Always respond with valid JSON. No other text.
                 eval_batch.outputs,
                 strict=False,
             ):
-                if component == "tool_description":
+                # "tool_description" for a single tool, "tool_description_<tool name>" for each of several
+                if component == "tool_description" or component.startswith("tool_description_"):
                     feedback = self._generate_tool_feedback(traj, score)
                     examples.append(
                         {
                             "Inputs": {
                                 "user_query": traj["user_query"],
-                                "tool_description": traj["tool_description_used"],
+                                "tool_description": candidate.get(component, ""),
                             },
                             "Generated Outputs": {
                                 "tool_called": traj["tool_called"],

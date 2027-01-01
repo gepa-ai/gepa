@@ -552,6 +552,53 @@ class TestMCPAdapterReflectiveDataset:
         assert "system_prompt" in reflective_data
         assert len(reflective_data["system_prompt"]) == 1
 
+    def test_make_reflective_dataset_per_tool_descriptions(self, server_params, simple_metric):
+        """Each tool_description_<tool name> component gets the examples of the batch."""
+        adapter = MCPAdapter(
+            tool_names=["read_file", "list_files"],
+            task_model="gpt-4o-mini",
+            metric_fn=simple_metric,
+            server_params=server_params,
+        )
+        trajectory = {
+            "user_query": "What's in notes.txt?",
+            "tool_names": ["read_file", "list_files"],
+            "selected_tool": "list_files",
+            "tool_called": True,
+            "tool_arguments": {},
+            "tool_response": "notes.txt",
+            "tool_description_used": "",
+            "system_prompt_used": "System prompt",
+            "model_first_pass_output": "Calling tool",
+            "model_final_output": "notes.txt",
+            "score": 0.0,
+        }
+        output = {
+            "final_answer": "notes.txt",
+            "tool_called": True,
+            "selected_tool": "list_files",
+            "tool_response": "notes.txt",
+        }
+        candidate = {
+            "tool_description_read_file": "Read a file.",
+            "tool_description_list_files": "List files.",
+        }
+
+        reflective_data = adapter.make_reflective_dataset(
+            candidate=candidate,
+            eval_batch=EvaluationBatch(outputs=[output], scores=[0.0], trajectories=[trajectory]),
+            components_to_update=list(candidate),
+        )
+
+        for component, description in candidate.items():
+            [example] = reflective_data[component]
+            assert example["Inputs"] == {
+                "user_query": "What's in notes.txt?",
+                "tool_description": description,
+            }
+            assert example["Generated Outputs"]["selected_tool"] == "list_files"
+            assert "Consider a different tool" in example["Feedback"]
+
 
 # ============================================================================
 # Test Type Definitions
