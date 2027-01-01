@@ -1082,7 +1082,7 @@ class EvaluatorWrapper:
             if isinstance(result, Exception):
                 if raise_on_exception:
                     raise result
-                fail_side_info: SideInfo = {"error": str(result)}
+                fail_side_info: SideInfo = {"error": str(result), "_gepa_transient_failure": True}
                 if log_output:
                     fail_side_info["log"] = log_output
                 if captured_stdout:

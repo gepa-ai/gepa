@@ -762,3 +762,71 @@ class TestStreamCaptureManager:
                         assert f"thread-{j}" not in results[i]
         finally:
             mgr.release()
+
+
+# ---------------------------------------------------------------------------
+# raise_on_exception=False transient failure handling
+# ---------------------------------------------------------------------------
+
+
+class TestRaiseOnExceptionTransientFailure:
+    """Tests that EvaluatorWrapper marks exception fallbacks as transient failures."""
+
+    def test_evaluator_exception_marks_side_info_as_transient_failure(self):
+        """Fallback side_info on raise_on_exception=False must carry _gepa_transient_failure."""
+
+        def flaky_eval(candidate, **kwargs):
+            oa.log("before timeout")
+            print("stdout detail")
+            raise RuntimeError("transient network error")
+
+        wrapped = EvaluatorWrapper(
+            flaky_eval,
+            single_instance_mode=True,
+            capture_stdio=True,
+            raise_on_exception=False,
+        )
+        score, output, side_info = wrapped({"x": "1"})
+        assert score == 0.0
+        assert output is None
+        assert side_info["error"] == "transient network error"
+        assert "before timeout" in side_info["log"]
+        assert "stdout detail" in side_info["stdout"]
+        assert side_info.get("_gepa_transient_failure") is True
+
+    def test_transient_evaluator_failure_not_cached_or_added_to_best_evals(self, tmp_path):
+        """Transient failures must not poison memory/disk fitness caches or best_example_evals."""
+        from gepa.adapters.optimize_anything_adapter.optimize_anything_adapter import OptimizeAnythingAdapter
+
+        attempts = 0
+
+        def flaky_eval(candidate, example):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("temporary rate limit")
+            return 0.9, {"Feedback": "recovered"}
+
+        wrapped = EvaluatorWrapper(flaky_eval, single_instance_mode=False, raise_on_exception=False)
+        adapter = OptimizeAnythingAdapter(
+            evaluator=wrapped,
+            parallel=False,
+            cache_mode="disk",
+            cache_dir=tmp_path,
+        )
+        example = {"id": "ex_1", "input": "hello"}
+
+        # First evaluation hits transient error -> 0.0, not cached on disk or in memory, not in best_example_evals.
+        first = adapter.evaluate([example], {"prompt": "v1"}, capture_traces=False)
+        assert first.scores == [0.0]
+        assert list((tmp_path / "fitness_cache").glob("*.pkl")) == []
+        assert adapter._get_best_example_evals(example) == []
+
+        # Re-evaluating the exact same (candidate, example) must re-run and recover instead of returning cached 0.0.
+        second = adapter.evaluate([example], {"prompt": "v1"}, capture_traces=False)
+        assert second.scores == [0.9]
+        assert attempts == 2
+        assert len(list((tmp_path / "fitness_cache").glob("*.pkl"))) == 1
+        best_evals = adapter._get_best_example_evals(example)
+        assert len(best_evals) == 1
+        assert best_evals[0]["score"] == 0.9
