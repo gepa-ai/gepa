@@ -101,6 +101,18 @@ def test_epoch_sampler_accepts_positive_sizes_and_pads_large_batches(minibatch_s
         assert set(batch).issubset(loader.all_ids())
 
 
+@pytest.mark.parametrize("size", [4, 5, 10])
+def test_epoch_padding_keeps_the_final_minibatch_distinct(size):
+    loader = ListDataLoader(list(range(size)))
+    sampler = EpochShuffledBatchSampler(minibatch_size=3, rng=random.Random(0))
+
+    batches = [sampler.next_minibatch_ids(loader, SimpleNamespace(i=i)) for i in range((size + 2) // 3)]
+
+    assert len(set(batches[-1])) == 3
+    epoch = [example_id for batch in batches for example_id in batch]
+    assert sorted(epoch[:size]) == list(range(size))
+
+
 def test_epoch_sampler_refreshes_when_loader_expands():
     loader = ListDataLoader(["a", "b", "c", "d"])
     sampler = EpochShuffledBatchSampler(minibatch_size=2, rng=random.Random(0))

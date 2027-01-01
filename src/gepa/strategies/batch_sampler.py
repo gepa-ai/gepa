@@ -65,7 +65,8 @@ class EpochShuffledBatchSampler(BatchSampler[DataId, DataInst]):
         num_to_pad = (self.minibatch_size - mod) if mod != 0 else 0
         if num_to_pad > 0:
             for _ in range(num_to_pad):
-                selected_id = self.id_freqs.most_common()[::-1][0][0]
+                # Counter preserves shuffle order. Break ties from the front to avoid repeating IDs in the tail.
+                selected_id = min(self.id_freqs, key=self.id_freqs.__getitem__)
                 self.shuffled_ids.append(selected_id)
                 self.id_freqs[selected_id] += 1
 
