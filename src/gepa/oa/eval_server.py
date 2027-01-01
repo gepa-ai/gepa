@@ -49,6 +49,10 @@ from gepa.oa.task import Task
 DEFAULT_MAX_CONCURRENCY = 8
 
 
+class _BadRequestError(Exception):
+    """Raised when an HTTP client sends a malformed request payload."""
+
+
 def _resolve_id(item: Any, fallback: str) -> str:
     """Return ``item``'s stable id if it has one, else ``fallback``.
 
@@ -662,7 +666,11 @@ class EvalServer:
         return list(self._split_ids["train"]) + list(self._split_ids["val"])
 
     def _handle_evaluate(self, handler: BaseHTTPRequestHandler) -> None:
-        body = self._read_body(handler)
+        try:
+            body = self._read_body(handler)
+        except _BadRequestError as exc:
+            self._send_json(handler, {"error": str(exc)}, status=400)
+            return
         candidate = body.get("candidate", "")
         example_id = body.get("example_id")
 
@@ -682,7 +690,7 @@ class EvalServer:
                 return
 
         try:
-            example = self._examples.get(example_id) if example_id else None
+            example = self._examples.get(example_id) if example_id is not None else None
             score, info = self.evaluate(candidate, example)
             self._send_json(handler, {"score": score, "info": info, "budget": self.budget.status()})
         except BudgetExhausted:
@@ -691,7 +699,11 @@ class EvalServer:
             self._send_json(handler, {"error": str(e), "budget": self.budget.status()}, status=500)
 
     def _handle_evaluate_examples(self, handler: BaseHTTPRequestHandler) -> None:
-        body = self._read_body(handler)
+        try:
+            body = self._read_body(handler)
+        except _BadRequestError as exc:
+            self._send_json(handler, {"error": str(exc)}, status=400)
+            return
         candidate = body.get("candidate", "")
         example_ids = body.get("example_ids")
 
@@ -706,6 +718,9 @@ class EvalServer:
         # not even registered in the server, so it cannot be probed at all.
         visible = set(self._agent_visible_ids())
         if example_ids is not None:
+            if not isinstance(example_ids, list):
+                self._send_json(handler, {"error": "example_ids must be a list of strings"}, status=400)
+                return
             invalid = [eid for eid in example_ids if eid not in visible]
             if invalid:
                 self._send_json(
@@ -739,7 +754,11 @@ class EvalServer:
             self._send_json(handler, {"error": str(e), "budget": self.budget.status()}, status=500)
 
     def _handle_validate(self, handler: BaseHTTPRequestHandler) -> None:
-        body = self._read_body(handler)
+        try:
+            body = self._read_body(handler)
+        except _BadRequestError as exc:
+            self._send_json(handler, {"error": str(exc)}, status=400)
+            return
         candidate = body.get("candidate", "")
         if not self.task.val_set:
             self._send_json(handler, {"error": "Task has no validation set"}, status=400)
@@ -787,10 +806,23 @@ class EvalServer:
 
     @staticmethod
     def _read_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
-        content_length = int(handler.headers.get("Content-Length", 0))
-        if not content_length:
+        raw_length = handler.headers.get("Content-Length", "0")
+        try:
+            content_length = int(raw_length)
+        except ValueError as exc:
+            raise _BadRequestError(f"Invalid Content-Length header: {raw_length!r}") from exc
+        if content_length < 0:
+            raise _BadRequestError(f"Invalid Content-Length header: {content_length}")
+        if content_length == 0:
             return {}
-        return json.loads(handler.rfile.read(content_length))
+        raw_body = handler.rfile.read(content_length)
+        try:
+            parsed = json.loads(raw_body)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _BadRequestError(f"Invalid JSON request body: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise _BadRequestError("Request body must be a JSON object")
+        return parsed
 
     @staticmethod
     def _send_json(handler: BaseHTTPRequestHandler, data: dict, status: int = 200) -> None:
