@@ -65,23 +65,39 @@ class ProposalAdapter:
         finish_reason = getattr(lm_out, "finish_reason", None)
         return finish_reason if isinstance(finish_reason, str) else None
 
+    @staticmethod
+    def _reasoning_tags(signature: type[Signature]) -> tuple[str, ...]:
+        return getattr(signature, "reasoning_tags", ("think",))
+
     @classmethod
-    def _is_known_truncated(cls, signature: type[Signature], lm_out: str) -> bool:
+    def _strip_reasoning(cls, signature: type[Signature], lm_out: str) -> str:
+        """Drop complete reasoning blocks that precede the answer.
+
+        Reasoning can quote the current instruction or draft a new one in its
+        own fences, which must not be mistaken for the proposal. Tags later in
+        the response are left alone since they can be part of the instruction.
+        """
+        tags = "|".join(re.escape(tag) for tag in cls._reasoning_tags(signature))
+        return re.sub(rf"\A(?:\s*<({tags})>.*?</\1>)+", "", lm_out, flags=re.DOTALL)
+
+    @classmethod
+    def _is_known_truncated(cls, signature: type[Signature], lm_out: str, finish_reason: str | None) -> bool:
         if cls._has_fence_pair(lm_out):
             return False
-        if cls._finish_reason(lm_out) in {"length", "max_tokens"}:
+        if finish_reason in {"length", "max_tokens"}:
             return True
 
         stripped = lm_out.lstrip()
-        reasoning_tags = getattr(signature, "reasoning_tags", ("think",))
         return any(
             stripped.startswith(f"<{tag}>") and lm_out.count(f"<{tag}>") > lm_out.count(f"</{tag}>")
-            for tag in reasoning_tags
+            for tag in cls._reasoning_tags(signature)
         )
 
     def parse(self, signature: type[Signature], lm_out: str) -> SignatureParseResult:
-        if self._is_known_truncated(signature, lm_out):
-            reason = self._finish_reason(lm_out)
+        reason = self._finish_reason(lm_out)
+        lm_out = self._strip_reasoning(signature, lm_out)
+
+        if self._is_known_truncated(signature, lm_out, reason):
             detail = f"finish_reason={reason!r}" if reason is not None else "unterminated reasoning block"
             return SignatureParseResult.failure(f"reflection output is incomplete ({detail})")
 
