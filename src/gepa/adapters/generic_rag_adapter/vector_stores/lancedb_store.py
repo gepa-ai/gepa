@@ -131,15 +131,13 @@ class LanceDBVectorStore(VectorStoreInterface):
 
     def delete_documents(self, ids: list[str]) -> bool:
         """Delete documents by their IDs."""
-        try:
-            # Use parameterized filter to avoid injection
-            if len(ids) == 1:
-                filter_expr = {"id": ids[0]}
-            else:
-                filter_expr = {"id": {"$in": ids}}
+        if not ids or self.table is None:
+            return True
 
-            # Delete documents
-            self.table.delete(filter_expr)
+        try:
+            filter_expr = self._convert_filters({"id": list(ids)})
+            if filter_expr:
+                self.table.delete(filter_expr)
             return True
 
         except Exception as e:
@@ -322,7 +320,7 @@ class LanceDBVectorStore(VectorStoreInterface):
 
         return documents
 
-    def _convert_filters(self, filters: dict[str, Any]) -> str:
+    def _convert_filters(self, filters: dict[str, Any]) -> str | None:
         """Convert generic filters to LanceDB SQL-like expressions."""
         if not filters:
             return None
@@ -330,30 +328,32 @@ class LanceDBVectorStore(VectorStoreInterface):
         expressions = []
 
         for key, value in filters.items():
-            if isinstance(value, str):
+            if isinstance(value, bool):
+                # Boolean match (must precede int | float because bool subclasses int)
+                expressions.append(f"{key} = {'true' if value else 'false'}")
+            elif isinstance(value, str):
                 # String exact match - properly escape quotes and backslashes
                 escaped_value = value.replace("\\", "\\\\").replace("'", "''")
                 expressions.append(f"{key} = '{escaped_value}'")
             elif isinstance(value, int | float):
                 # Numeric exact match
                 expressions.append(f"{key} = {value}")
-            elif isinstance(value, bool):
-                # Boolean match
-                expressions.append(f"{key} = {value}")
             elif isinstance(value, list):
                 # IN clause for multiple values
-                if all(isinstance(v, str) for v in value):
-                    # String values - properly escape
-                    escaped_values = []
-                    for v in value:
-                        escaped_v = v.replace("'", "''")
+                if not value:
+                    expressions.append("false")
+                    continue
+                escaped_values = []
+                for v in value:
+                    if isinstance(v, bool):
+                        escaped_values.append("true" if v else "false")
+                    elif isinstance(v, str):
+                        escaped_v = v.replace("\\", "\\\\").replace("'", "''")
                         escaped_values.append(f"'{escaped_v}'")
-                    values_str = ", ".join(escaped_values)
-                    expressions.append(f"{key} IN ({values_str})")
-                else:
-                    # Numeric values
-                    values_str = ", ".join(str(v) for v in value)
-                    expressions.append(f"{key} IN ({values_str})")
+                    else:
+                        escaped_values.append(str(v))
+                values_str = ", ".join(escaped_values)
+                expressions.append(f"{key} IN ({values_str})")
             elif isinstance(value, dict):
                 # Range queries
                 range_conditions = []
