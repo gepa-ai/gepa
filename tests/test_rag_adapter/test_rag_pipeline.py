@@ -131,6 +131,25 @@ class TestRAGPipeline:
         assert isinstance(result["reformulated_query"], str)
         # Can't check call count with simple callable, but verify we got responses
 
+    @pytest.mark.parametrize("stage", ["query_reformulation", "context_synthesis"])
+    def test_blank_optional_response_preserves_retrieved_context(self, test_vector_store, stage):
+        """A whitespace-only response should fall back to the query or retrieved documents."""
+        query = "Python"
+        expected_docs = test_vector_store.similarity_search(query, k=1)
+        calls = []
+
+        def client(messages):
+            calls.append(messages)
+            return " \t\n " if len(calls) == 1 else "Python"
+
+        pipeline = RAGPipeline(vector_store=test_vector_store, llm_client=client)
+        result = pipeline.execute_rag(query, {stage: "Process this input"}, {"top_k": 1})
+
+        assert result["reformulated_query"] == query
+        assert result["retrieved_docs"] == expected_docs
+        assert expected_docs[0]["content"] in result["synthesized_context"]
+        assert expected_docs[0]["content"] in calls[1][-1]["content"]
+
     def test_execute_rag_with_reranking(self, rag_pipeline):
         """Test RAG execution with document reranking."""
         query = "machine learning"
