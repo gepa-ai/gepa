@@ -242,19 +242,19 @@ class StreamableHTTPMCPClient(BaseMCPClient):
 
     async def start(self):
         """Start the StreamableHTTP connection."""
-        from mcp.client.streamable_http import streamable_http_client  # type: ignore[import-untyped]
+        from mcp.client.streamable_http import streamablehttp_client  # type: ignore[import-untyped]
 
         logger.info(f"Connecting to StreamableHTTP MCP server at {self.url}")
 
-        self._transport_context = streamable_http_client(
+        self._transport_context = streamablehttp_client(
             url=self.url,
             headers=self.headers,
             timeout=self.timeout,
             sse_read_timeout=self.sse_read_timeout,
         )
 
-        streams = await self._transport_context.__aenter__()
-        self.read_stream, self.write_stream = streams
+        # The third item returns the session ID, which the transport already sends by itself.
+        self.read_stream, self.write_stream, _ = await self._transport_context.__aenter__()
         logger.info("StreamableHTTP connection established")
 
     async def send_request(self, method: str, params: dict | None = None) -> dict:
