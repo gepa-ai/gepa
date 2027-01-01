@@ -140,3 +140,68 @@ class TestGEPAResultVisualization:
         html = result.candidate_tree_html()
         assert "<!DOCTYPE html>" in html
         assert "math tutor" in html
+
+    def test_script_closing_tag_and_html_comment_escaped_in_script_block(self):
+        """Candidate text containing </script> or <!-- must not break out of <script>."""
+        import json
+        import re
+
+        dangerous_text = "<script>alert(1)</script><!-- comment -->"
+        html_out = candidate_tree_html_from_data(
+            candidates=[{"prompt": dangerous_text}],
+            parents=[[None]],
+            val_scores=[0.5],
+            pareto_front_programs={"ex_0": {0}},
+        )
+
+        script_match = re.search(r'<script type="module">(.*)</script>', html_out, re.DOTALL)
+        assert script_match is not None
+        script_body = script_match.group(1)
+        assert "</script>" not in script_body.lower()
+        assert "<!--" not in script_body
+
+        nodes_match = re.search(r"const NODES = (\[.*?\]);", script_body, re.DOTALL)
+        assert nodes_match is not None
+        parsed_nodes = json.loads(nodes_match.group(1))
+        assert parsed_nodes[0]["components"]["prompt"] == dangerous_text
+
+    def test_placeholder_tokens_in_candidate_do_not_corrupt_script(self):
+        """Literal __NODES_JSON__ or __DOT_STRING__ in candidate text must not be re-substituted."""
+        import json
+        import re
+
+        text = "Keep `__NODES_JSON__` and `__DOT_STRING__` literal"
+        html_out = candidate_tree_html_from_data(
+            candidates=[{"prompt": text}],
+            parents=[[None]],
+            val_scores=[0.5],
+            pareto_front_programs={"ex_0": {0}},
+        )
+
+        script_match = re.search(r'<script type="module">(.*)</script>', html_out, re.DOTALL)
+        assert script_match is not None
+        script_body = script_match.group(1)
+
+        dot_match = re.search(r"const DOT = `(.*?)`;", script_body, re.DOTALL)
+        assert dot_match is not None
+        dot_body = dot_match.group(1)
+        assert "__NODES_JSON__" in dot_body
+        assert "__DOT_STRING__" in dot_body
+        assert '"idx": 0' not in dot_body
+
+        nodes_match = re.search(r"const NODES = (\[.*?\]);", script_body, re.DOTALL)
+        assert nodes_match is not None
+        parsed_nodes = json.loads(nodes_match.group(1))
+        assert parsed_nodes[0]["components"]["prompt"] == text
+
+    def test_tooltip_escapes_component_names(self):
+        """Component names must be HTML-escaped in tooltip markup just like component text."""
+        html_out = candidate_tree_html_from_data(
+            candidates=[{"prompt<v1>": "hello"}],
+            parents=[[None]],
+            val_scores=[0.5],
+            pareto_front_programs={"ex_0": {0}},
+        )
+
+        assert """'<div class="tt-comp-name">' + name + '</div>'""" not in html_out
+        assert "escapeHtml(name)" in html_out
