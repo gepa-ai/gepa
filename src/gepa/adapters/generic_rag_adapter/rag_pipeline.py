@@ -111,7 +111,8 @@ class RAGPipeline:
                 # Assume it's a litellm-style client
                 response = self.llm_client.completion(messages=messages).choices[0].message.content
 
-            return response.strip() if response else query
+            reformulated = response.strip() if isinstance(response, str) else ""
+            return reformulated or query
         except Exception:
             # Fallback to original query if reformulation fails
             return query
@@ -204,7 +205,8 @@ class RAGPipeline:
             else:
                 response = self.llm_client.completion(messages=messages).choices[0].message.content
 
-            return response.strip() if response else doc_context
+            synthesized = response.strip() if isinstance(response, str) else ""
+            return synthesized or doc_context
         except Exception:
             # Fallback to simple concatenation
             return doc_context
