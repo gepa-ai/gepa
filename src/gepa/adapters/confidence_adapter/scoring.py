@@ -189,8 +189,8 @@ class SigmoidScoring:
     def __init__(self, midpoint: float = 0.5, steepness: float = 10.0) -> None:
         if not 0.0 < midpoint < 1.0:
             raise ValueError("midpoint must be in (0, 1)")
-        if steepness <= 0:
-            raise ValueError("steepness must be positive")
+        if not math.isfinite(steepness) or steepness <= 0:
+            raise ValueError("steepness must be a finite positive number")
         self.midpoint = midpoint
         self.steepness = steepness
 
@@ -200,7 +200,11 @@ class SigmoidScoring:
         if logprob_score is None:
             return 1.0
         probability = math.exp(logprob_score)
-        return 1.0 / (1.0 + math.exp(-self.steepness * (probability - self.midpoint)))
+        z = -self.steepness * (probability - self.midpoint)
+        if z >= 0.0:
+            exp_neg_z = math.exp(-z)
+            return exp_neg_z / (1.0 + exp_neg_z)
+        return 1.0 / (1.0 + math.exp(z))
 
     def describe(self) -> str:
         return f"SigmoidScoring(midpoint={self.midpoint}, steepness={self.steepness})"

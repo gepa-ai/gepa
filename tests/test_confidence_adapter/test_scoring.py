@@ -211,6 +211,20 @@ class TestSigmoidScoring:
             SigmoidScoring(steepness=0)
         with pytest.raises(ValueError):
             SigmoidScoring(steepness=-1)
+        with pytest.raises(ValueError):
+            SigmoidScoring(steepness=float("nan"))
+        with pytest.raises(ValueError):
+            SigmoidScoring(steepness=float("inf"))
+        with pytest.raises(ValueError):
+            SigmoidScoring(steepness=float("-inf"))
+
+    def test_steep_sigmoid_does_not_overflow(self):
+        """High steepness with low probability must saturate cleanly instead of raising OverflowError."""
+        s = SigmoidScoring(midpoint=0.9, steepness=1000.0)
+        for logprob in [-3.0, -5.0, -1000.0]:
+            score = s.score(is_correct=True, logprob_score=logprob)
+            assert 0.0 <= score < 1e-6
+        assert s.score(is_correct=True, logprob_score=0.0) == 1.0
 
     def test_manual_sigmoid_computation(self):
         """Verify the formula: sigmoid(steepness * (exp(logprob) - midpoint))."""
