@@ -50,6 +50,7 @@ class GepaEngine:
         # typo fails fast) and coerces nested dicts to their dataclasses. OA
         # overlays (budget, run_dir) are applied in run().
         self.gepa_config = GEPAConfig(**config.engine_config)
+        self._ensure_agent_state_for_proposer(self.gepa_config)
 
     def run(self, task: Task, server: EvalServer) -> Result:
         from gepa.gepa_launcher import optimize_anything
@@ -59,6 +60,7 @@ class GepaEngine:
         background = task.background
 
         gepa_config = self.gepa_config
+        self._ensure_agent_state_for_proposer(gepa_config)
 
         # OA owns the eval budget, workspace, and the top-level convenience
         # limits — set them as EngineConfig fields; GEPA core installs the
@@ -159,6 +161,24 @@ class GepaEngine:
 
     def process_result(self, result: Result, output_dir: Path | None) -> None:
         return
+
+    @staticmethod
+    def _ensure_agent_state_for_proposer(gepa_config: Any) -> None:
+        """Auto-enable ``write_agent_state`` for :class:`ClaudeCodeAgentProposer`.
+
+        The proposer reads parent components from ``iterations/<id>/components/``
+        and history from the agent-state tree, so ``GepaEngine`` enables
+        ``write_agent_state`` whenever it is selected.
+        """
+        if gepa_config.engine.write_agent_state:
+            return
+        proposer = gepa_config.reflection.custom_candidate_proposer
+        if proposer is None:
+            return
+        from gepa.oa.proposers.claude_code_agent import ClaudeCodeAgentProposer
+
+        if isinstance(proposer, ClaudeCodeAgentProposer):
+            gepa_config.engine.write_agent_state = True
 
     @staticmethod
     def _resolve_cost_source(gepa_config: Any) -> Any | None:
