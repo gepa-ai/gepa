@@ -10,6 +10,7 @@ from gepa.strategies.candidate_selector import (
     CurrentBestCandidateSelector,
     EpsilonGreedyCandidateSelector,
     ParetoCandidateSelector,
+    TopKParetoCandidateSelector,
 )
 
 
@@ -178,3 +179,57 @@ class TestEpsilonGreedyCandidateSelector:
 
         # With epsilon=0.01, expect ~99% to be best
         assert best_count >= 90
+
+
+class TestTopKParetoCandidateSelector:
+    def test_restricts_selection_to_top_k_survivors(self):
+        # Top-4 by aggregate score are {0 (0.8), 1 (0.7), 2 (0.6), 3 (0.5)}; program 4 (0.1) is outside top-4.
+        # On front 0 ({0, 2}), program 0 dominates 2 (0.8 > 0.6); on front 1 ({1, 3}), program 1 dominates 3 (0.7 > 0.5).
+        # Thus only programs 0 and 1 survive Top-4 Pareto pruning.
+        state = GEPAState(
+            {"p": "0"},
+            ValsetEvaluation(
+                outputs_by_val_id={0: None, 1: None, 2: None},
+                scores_by_val_id={0: 0.8, 1: 0.7, 2: 0.6},
+            ),
+        )
+        state.program_candidates.extend([{"p": str(i)} for i in range(1, 5)])
+        state.prog_candidate_val_subscores.extend(
+            [
+                {0: 0.7, 1: 0.7, 2: 0.7},  # 1: avg 0.70
+                {0: 0.6, 1: 0.6, 2: 0.6},  # 2: avg 0.60 (dominated by 0 on front 0)
+                {0: 0.5, 1: 0.5, 2: 0.5},  # 3: avg 0.50 (dominated by 1 on front 1)
+                {0: 0.1, 1: 0.1, 2: 0.1},  # 4: avg 0.10 (outside top-4)
+            ]
+        )
+        state.prog_candidate_objective_scores.extend([{} for _ in range(4)])
+        state.parent_program_for_candidate.extend([[0] for _ in range(4)])
+        state.named_predictor_id_to_update_next_for_program_candidate.extend([0] * 4)
+        state.num_metric_calls_by_discovery.extend([0] * 4)
+        state.iteration_ids_by_candidate_idx.extend([str(i) for i in range(1, 5)])
+        state.program_at_pareto_front_valset = {
+            0: {0, 2},
+            1: {1, 3},
+            2: {4},
+        }
+
+        selector = TopKParetoCandidateSelector(k=4, rng=random.Random(42))
+        picks = {selector.select_candidate_idx(state) for _ in range(50)}
+        assert picks == {0, 1}
+
+    def test_falls_back_to_best_when_top_k_has_empty_front_intersection(self):
+        state = GEPAState(
+            {"p": "0"},
+            ValsetEvaluation(outputs_by_val_id={0: None}, scores_by_val_id={0: 0.5}),
+        )
+        state.program_candidates.append({"p": "1"})
+        state.prog_candidate_val_subscores.append({0: 0.9})
+        state.prog_candidate_objective_scores.append({})
+        state.parent_program_for_candidate.append([0])
+        state.named_predictor_id_to_update_next_for_program_candidate.append(0)
+        state.num_metric_calls_by_discovery.append(0)
+        state.iteration_ids_by_candidate_idx.append("1")
+        state.program_at_pareto_front_valset = {0: {0}}
+
+        selector = TopKParetoCandidateSelector(k=1, rng=random.Random(0))
+        assert selector.select_candidate_idx(state) == 1
