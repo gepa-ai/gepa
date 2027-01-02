@@ -9,6 +9,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from operator import itemgetter
 from typing import Any, ClassVar, Generic, Literal, TypeAlias
 
 from gepa.core.adapter import RolloutOutput
@@ -347,12 +348,14 @@ class GEPAState(Generic[RolloutOutput, DataId]):
         assert len(self.program_candidates) == len(self.iteration_ids_by_candidate_idx)
 
         assert len(self.pareto_front_valset) == len(self.program_at_pareto_front_valset)
-        assert set(self.pareto_front_valset.keys()) == set(self.program_at_pareto_front_valset.keys())
-        assert set(self.objective_pareto_front.keys()) == set(self.program_at_pareto_front_objectives.keys())
+        assert self.pareto_front_valset.keys() == self.program_at_pareto_front_valset.keys()
+        assert self.objective_pareto_front.keys() == self.program_at_pareto_front_objectives.keys()
 
-        for front in self.program_at_pareto_front_valset.values():
-            for prog_idx in front:
-                assert prog_idx < len(self.program_candidates), (
+        num_candidates = len(self.program_candidates)
+        if self.program_at_pareto_front_valset:
+            valid_candidates = set(range(num_candidates))
+            for front in self.program_at_pareto_front_valset.values():
+                assert front <= valid_candidates, (
                     "Program index in valset pareto front exceeds number of program candidates"
                 )
 
@@ -869,15 +872,32 @@ class GEPAState(Generic[RolloutOutput, DataId]):
     ) -> ObjectiveScores:
         if not val_objective_scores:
             return {}
-        totals: dict[str, float] = {}
-        counts: dict[str, int] = {}
-        for objective_dict in val_objective_scores.values():
+        values = val_objective_scores.values()
+        first = next((d for d in values if d), None)
+        if first is None:
+            return {}
+        keys = tuple(first)
+        k = len(keys)
+        if all(n == k for n in map(len, values)):
+            try:
+                n_vals = len(val_objective_scores)
+                if k == 1:
+                    (key0,) = keys
+                    return {key0: sum(map(itemgetter(key0), values)) / n_vals}
+                return {key: sum(map(itemgetter(key), values)) / n_vals for key in keys}
+            except KeyError:
+                pass
+
+        acc: dict[str, list[float]] = {}
+        for objective_dict in values:
             for objective, score in objective_dict.items():
-                totals[objective] = totals.get(objective, 0.0) + score
-                counts[objective] = counts.get(objective, 0) + 1
-        return {
-            objective: totals[objective] / counts[objective] for objective in totals.keys() if counts[objective] > 0
-        }
+                slot = acc.get(objective)
+                if slot is None:
+                    acc[objective] = [score, 1.0]
+                else:
+                    slot[0] += score
+                    slot[1] += 1.0
+        return {objective: total / count for objective, (total, count) in acc.items()}
 
     def get_program_average_val_subset(self, program_idx: int) -> tuple[float, int]:
         # TODO: This should be only used/handled by the val_evaluation_policy, and never used directly.
@@ -894,9 +914,34 @@ class GEPAState(Generic[RolloutOutput, DataId]):
         Valset examples by id and programs that have evaluated them. Keys include only validation
         ids that have been scored at least once.
         """
-        result: dict[DataId, list[ProgramIdx]] = defaultdict(list)
-        for program_idx, val_scores in enumerate(self.prog_candidate_val_subscores):
-            for val_id in val_scores.keys():
+        scores_list = self.prog_candidate_val_subscores
+        if not scores_list:
+            return defaultdict(list)
+        first = scores_list[0]
+        if first:
+            first_keys = first.keys()
+            full_count = 0
+            for scores in scores_list:
+                if scores.keys() == first_keys:
+                    full_count += 1
+                else:
+                    break
+            if full_count == len(scores_list):
+                base_programs = list(range(full_count))
+                return defaultdict(list, zip(first, (base_programs.copy() for _ in range(len(first))), strict=True))
+            if full_count > 0:
+                base_programs = list(range(full_count))
+                result: dict[DataId, list[ProgramIdx]] = defaultdict(
+                    list, ((val_id, base_programs.copy()) for val_id in first)
+                )
+                for program_idx in range(full_count, len(scores_list)):
+                    for val_id in scores_list[program_idx]:
+                        result[val_id].append(program_idx)
+                return result
+
+        result = defaultdict(list)
+        for program_idx, val_scores in enumerate(scores_list):
+            for val_id in val_scores:
                 result[val_id].append(program_idx)
         return result
 
@@ -904,28 +949,33 @@ class GEPAState(Generic[RolloutOutput, DataId]):
     def program_full_scores_val_set(self) -> list[float]:
         # TODO: This should be using the val_evaluation_policy instead of the get_program_average_val_subset method to calculate the scores.
         return [
-            self.get_program_average_val_subset(program_idx)[0]
-            for program_idx in range(len(self.prog_candidate_val_subscores))
+            sum(scores.values()) / n if (n := len(scores)) else float("-inf")
+            for scores in self.prog_candidate_val_subscores
         ]
 
     @property
     def per_program_tracked_scores(self) -> list[float]:
         return [
-            self.get_program_average_val_subset(program_idx)[0]
-            for program_idx in range(len(self.prog_candidate_val_subscores))
+            sum(scores.values()) / n if (n := len(scores)) else float("-inf")
+            for scores in self.prog_candidate_val_subscores
         ]
 
     def _update_objective_pareto_front(self, objective_scores: ObjectiveScores, program_idx: ProgramIdx) -> None:
         if not objective_scores:
             return
+        front_scores = self.objective_pareto_front
+        front_progs = self.program_at_pareto_front_objectives
         for objective, score in objective_scores.items():
-            prev_score = self.objective_pareto_front.get(objective, float("-inf"))
-            if score > prev_score:
-                self.objective_pareto_front[objective] = score
-                self.program_at_pareto_front_objectives[objective] = {program_idx}
+            prev_score = front_scores.get(objective)
+            if prev_score is None or score > prev_score:
+                front_scores[objective] = score
+                front_progs[objective] = {program_idx}
             elif score == prev_score:
-                front = self.program_at_pareto_front_objectives.setdefault(objective, set())
-                front.add(program_idx)
+                front = front_progs.get(objective)
+                if front is None:
+                    front_progs[objective] = {program_idx}
+                else:
+                    front.add(program_idx)
 
     def _update_pareto_front_for_val_id(
         self,
@@ -960,13 +1010,18 @@ class GEPAState(Generic[RolloutOutput, DataId]):
         objective_score: float,
         program_idx: ProgramIdx,
     ) -> None:
-        prev_score = self.pareto_front_cartesian.get((val_id, objective), float("-inf"))
-        if objective_score > prev_score:
-            self.pareto_front_cartesian[(val_id, objective)] = objective_score
-            self.program_at_pareto_front_cartesian[(val_id, objective)] = {program_idx}
+        key = (val_id, objective)
+        cart_scores = self.pareto_front_cartesian
+        prev_score = cart_scores.get(key)
+        if prev_score is None or objective_score > prev_score:
+            cart_scores[key] = objective_score
+            self.program_at_pareto_front_cartesian[key] = {program_idx}
         elif objective_score == prev_score:
-            front = self.program_at_pareto_front_cartesian.setdefault((val_id, objective), set())
-            front.add(program_idx)
+            front = self.program_at_pareto_front_cartesian.get(key)
+            if front is None:
+                self.program_at_pareto_front_cartesian[key] = {program_idx}
+            else:
+                front.add(program_idx)
 
     def update_state_with_new_program(
         self,
@@ -1024,32 +1079,40 @@ class GEPAState(Generic[RolloutOutput, DataId]):
 
         if self.frontier_type == "cartesian":
             assert valset_evaluation.objective_scores_by_val_id is not None  # Validated above
-            for val_id, objective_scores in valset_evaluation.objective_scores_by_val_id.items():
-                for objective, objective_score in objective_scores.items():
-                    self._update_pareto_front_for_cartesian(
-                        val_id,
-                        objective,
-                        objective_score,
-                        new_program_idx,
-                    )
+            cart_scores = self.pareto_front_cartesian
+            cart_progs = self.program_at_pareto_front_cartesian
+            cs_get = cart_scores.get
+            for val_id, val_objectives in valset_evaluation.objective_scores_by_val_id.items():
+                for objective, objective_score in val_objectives.items():
+                    key = (val_id, objective)
+                    prev_score = cs_get(key)
+                    if prev_score is None or objective_score > prev_score:
+                        cart_scores[key] = objective_score
+                        cart_progs[key] = {new_program_idx}
+                    elif objective_score == prev_score:
+                        front = cart_progs.get(key)
+                        if front is None:
+                            cart_progs[key] = {new_program_idx}
+                        else:
+                            front.add(new_program_idx)
 
         return new_program_idx
 
     def _get_pareto_front_mapping(self, frontier_type: FrontierType) -> dict[FrontierKey, set[ProgramIdx]]:
         if frontier_type == "instance":
-            return {val_id: set(front) for val_id, front in self.program_at_pareto_front_valset.items()}
+            return self.program_at_pareto_front_valset.copy()
         if frontier_type == "objective":
-            return {objective: set(front) for objective, front in self.program_at_pareto_front_objectives.items()}
+            return self.program_at_pareto_front_objectives.copy()
         if frontier_type == "hybrid":
             combined: dict[FrontierKey, set[ProgramIdx]] = {
-                ("val_id", val_id): set(front) for val_id, front in self.program_at_pareto_front_valset.items()
+                ("val_id", val_id): front for val_id, front in self.program_at_pareto_front_valset.items()
             }
             for objective, front in self.program_at_pareto_front_objectives.items():
-                combined[("objective", objective)] = set(front)
+                combined[("objective", objective)] = front
             return combined
         if frontier_type == "cartesian":
             return {
-                ("cartesian", val_id, objective): set(front)
+                ("cartesian", val_id, objective): front
                 for (val_id, objective), front in self.program_at_pareto_front_cartesian.items()
             }
         raise ValueError(f"Unknown frontier_type: {frontier_type}")
