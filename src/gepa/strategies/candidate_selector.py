@@ -1,6 +1,7 @@
 # Copyright (c) 2025 Lakshya A Agrawal and the GEPA contributors
 # https://github.com/gepa-ai/gepa
 
+import heapq
 import random
 
 from gepa.core.state import GEPAState
@@ -16,7 +17,7 @@ class ParetoCandidateSelector(CandidateSelector):
             self.rng = rng
 
     def select_candidate_idx(self, state: GEPAState) -> int:
-        assert len(state.program_full_scores_val_set) == len(state.program_candidates)
+        assert len(state.prog_candidate_val_subscores) == len(state.program_candidates)
         return select_program_candidate_from_pareto_front(
             state.get_pareto_front_mapping(),
             state.per_program_tracked_scores,
@@ -29,8 +30,9 @@ class CurrentBestCandidateSelector(CandidateSelector):
         pass
 
     def select_candidate_idx(self, state: GEPAState) -> int:
-        assert len(state.program_full_scores_val_set) == len(state.program_candidates)
-        return idxmax(state.program_full_scores_val_set)
+        scores = state.program_full_scores_val_set
+        assert len(scores) == len(state.program_candidates)
+        return idxmax(scores)
 
 
 class EpsilonGreedyCandidateSelector(CandidateSelector):
@@ -43,11 +45,13 @@ class EpsilonGreedyCandidateSelector(CandidateSelector):
             self.rng = rng
 
     def select_candidate_idx(self, state: GEPAState) -> int:
-        assert len(state.program_full_scores_val_set) == len(state.program_candidates)
         if self.rng.random() < self.epsilon:
+            assert len(state.prog_candidate_val_subscores) == len(state.program_candidates)
             return self.rng.randint(0, len(state.program_candidates) - 1)
         else:
-            return idxmax(state.program_full_scores_val_set)
+            scores = state.program_full_scores_val_set
+            assert len(scores) == len(state.program_candidates)
+            return idxmax(scores)
 
 
 class TopKParetoCandidateSelector(CandidateSelector):
@@ -62,18 +66,20 @@ class TopKParetoCandidateSelector(CandidateSelector):
             self.rng = rng
 
     def select_candidate_idx(self, state: GEPAState) -> int:
-        assert len(state.program_full_scores_val_set) == len(state.program_candidates)
-        # Get top K program indices by aggregate score
+        assert len(state.prog_candidate_val_subscores) == len(state.program_candidates)
+        # Get top K program indices by aggregate score in O(P log k) without a full sort.
         scores = state.per_program_tracked_scores
-        top_k_indices = set(sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[: self.k])
+        top_k_indices = set(heapq.nlargest(self.k, range(len(scores)), key=scores.__getitem__))
 
-        # Filter pareto front mapping to only include top K programs
+        # Filter pareto front mapping to only include top K programs, skipping
+        # disjoint fronts in C before allocating any intersection set.
         pareto_mapping = state.get_pareto_front_mapping()
-        filtered_mapping = {}
-        for key, prog_set in pareto_mapping.items():
-            filtered = prog_set & top_k_indices
-            if filtered:
-                filtered_mapping[key] = filtered
+        isdisjoint = set.isdisjoint
+        filtered_mapping = {
+            key: prog_set & top_k_indices
+            for key, prog_set in pareto_mapping.items()
+            if not isdisjoint(prog_set, top_k_indices)
+        }
 
         if not filtered_mapping:
             # Fallback: pick the best program overall

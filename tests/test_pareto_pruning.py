@@ -42,3 +42,21 @@ def test_pruning_matches_repeated_scan_for_overlapping_fronts_and_ties():
 def test_empty_fronts_are_preserved():
     assert remove_dominated_programs({}) == {}
     assert remove_dominated_programs({"empty": set()}) == {"empty": set()}
+
+
+def test_pruning_matches_reference_with_singletons_ties_and_negatives():
+    rng = random.Random(2027)
+    for _ in range(100):
+        fronts = {}
+        for key in range(20):
+            roll = rng.random()
+            if roll < 0.05:
+                fronts[key] = set()
+            elif roll < 0.35:
+                fronts[key] = {rng.randrange(18)}
+            else:
+                k = rng.randint(2, 8)
+                fronts[key] = set(rng.sample(range(18), k))
+        scores = [rng.choice([-2.0, -0.5, 0.0, 0.5, 1.0]) for _ in range(18)]
+        assert remove_dominated_programs(fronts, scores) == reference_prune(fronts, scores)
+        assert remove_dominated_programs(fronts) == reference_prune(fronts, [1] * 18)
