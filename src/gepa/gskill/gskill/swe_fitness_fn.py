@@ -6,10 +6,22 @@ This wraps the SWE harness logic into a simple fitness function that:
 - Returns (score, output, side_info) tuples for each task
 """
 
-import threading
+import queue
 from typing import Any
 
 from gepa.gskill.gskill.swe_harness import DEFAULT_TASK_MODEL, SWEHarness
+
+_LOG_TAIL_SCAN_CHARS = 16384
+
+
+def _last_non_empty_line(text: str, max_scan_chars: int = _LOG_TAIL_SCAN_CHARS) -> str | None:
+    """Return the last non-empty line from the tail of ``text`` in O(1) memory."""
+    tail = text[-max_scan_chars:] if len(text) > max_scan_chars else text
+    for line in reversed(tail.splitlines()):
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return None
 
 
 def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int = 6, config_path: str | None = None):
@@ -23,35 +35,22 @@ def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int =
     Returns:
         fitness_fn: Function that evaluates candidates on batches
     """
+    if n_workers < 1:
+        raise ValueError(f"n_workers must be >= 1, got {n_workers}")
 
-    # Create harness pool - one per worker
-    harness_pool = [SWEHarness() for _ in range(n_workers)]
-    harness_available = [True] * n_workers
-    harness_lock = threading.Lock()
-
-    def get_harness() -> tuple[int, SWEHarness]:
-        """Get an available harness from the pool."""
-        with harness_lock:
-            for i, available in enumerate(harness_available):
-                if available:
-                    harness_available[i] = False
-                    return i, harness_pool[i]
-        raise RuntimeError("No harness available - pool exhausted")
-
-    def release_harness(idx: int):
-        """Release a harness back to the pool."""
-        with harness_lock:
-            harness_available[idx] = True
+    # Create harness pool - one per worker, backed by a thread-safe FIFO queue
+    harness_queue: queue.Queue[tuple[int, SWEHarness]] = queue.Queue(maxsize=n_workers)
+    for idx in range(n_workers):
+        harness_queue.put((idx, SWEHarness()))
 
     def process_single_task(
         task: dict[str, Any], skills: str, task_idx: int, total_tasks: int
     ) -> tuple[float, dict[str, Any], dict[str, Any]]:
         """Process a single task and return (score, output, side_info)."""
 
-        # Get a harness from the pool
-        harness_idx, harness = get_harness()
-
-        instance_id = task.get("instance_id", "unknown")[:50]
+        # Block until a harness is available from the pool (no pool-exhaustion races)
+        harness_idx, harness = harness_queue.get()
+        instance_id = str(task.get("instance_id") or "unknown")[:50]
 
         try:
             print(f"[Task {task_idx + 1}/{total_tasks}] {instance_id}...", flush=True)
@@ -141,12 +140,9 @@ def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int =
 
             # Show brief debug info on failure
             if not passed:
-                # Extract last few lines of test output for quick debugging
-                output_lines = test_output.strip().split("\n")
-                # Get last 5 non-empty lines
-                relevant_lines = [line for line in output_lines if line.strip()][-5:]
-                if relevant_lines:
-                    print(f"    Last output: {relevant_lines[-1][:100]}", flush=True)
+                last_line = _last_non_empty_line(test_output)
+                if last_line:
+                    print(f"    Last output: {last_line[:100]}", flush=True)
 
             # Cleanup
             harness.cleanup()
@@ -161,10 +157,11 @@ def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int =
 
             # Return failure with error info
             output = {"patch": "", "success": False, "steps": 0, "estimated_tokens": 0, "error": error_msg}
+            problem_text = str(task.get("problem_statement") or "")
             side_info = {
                 "Input": {
                     "Task ID": instance_id,
-                    "Problem": task.get("problem_statement", "")[:200],
+                    "Problem": problem_text[:200],
                 },
                 "Generated Outputs": {
                     "Patch": "",
@@ -187,7 +184,7 @@ def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int =
             return 0.0, output, side_info
 
         finally:
-            release_harness(harness_idx)
+            harness_queue.put((harness_idx, harness))
 
     def fitness_fn(
         candidate: dict[str, str],
@@ -206,4 +203,20 @@ def create_swe_fitness_fn(model_name: str = DEFAULT_TASK_MODEL, n_workers: int =
         score, _output, side_info = process_single_task(example, skills, 0, 1)
         return score, side_info
 
+    def close() -> None:
+        """Close all harnesses currently idle in the pool."""
+        drained: list[tuple[int, SWEHarness]] = []
+        while True:
+            try:
+                drained.append(harness_queue.get_nowait())
+            except queue.Empty:
+                break
+        for _idx, harness in drained:
+            close_fn = getattr(harness, "close", None)
+            if callable(close_fn):
+                close_fn()
+            else:
+                harness.cleanup()
+
+    fitness_fn.close = close  # type: ignore[attr-defined]
     return fitness_fn
