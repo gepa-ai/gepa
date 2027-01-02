@@ -1,9 +1,43 @@
 # Copyright (c) 2025 Lakshya A Agrawal and the GEPA contributors
 # https://github.com/gepa-ai/gepa
 
+import math
 from typing import Any
 
 from gepa.adapters.generic_rag_adapter.vector_store_interface import VectorStoreInterface
+
+_CONTENT_FIELDS: tuple[str, ...] = ("content", "text", "document", "body", "description")
+
+_RANGE_OPS: dict[str, str] = {
+    "$gt": "gt",
+    "gt": "gt",
+    "greater_than": "gt",
+    "$gte": "gte",
+    "gte": "gte",
+    "greater_equal": "gte",
+    "$lt": "lt",
+    "lt": "lt",
+    "less_than": "lt",
+    "$lte": "lte",
+    "lte": "lte",
+    "less_equal": "lte",
+}
+_EQ_OPS: frozenset[str] = frozenset(("$eq", "eq", "equal"))
+_NE_OPS: frozenset[str] = frozenset(("$ne", "ne", "not_equal"))
+_IN_OPS: frozenset[str] = frozenset(("$in", "in"))
+_NIN_OPS: frozenset[str] = frozenset(("$nin", "nin", "not_in"))
+
+
+def _validate_qdrant_numeric(value: Any, op: str) -> int | float:
+    """Validate that a Qdrant range bound is a finite int/float (excluding bool)."""
+    t = type(value)
+    if t is int:
+        return value
+    if t is float:
+        if not math.isfinite(value):
+            raise ValueError(f"Non-finite float is not supported for operator {op!r}: {value!r}")
+        return value
+    raise ValueError(f"Operator {op!r} requires a finite numeric value, got {t.__name__}")
 
 
 class QdrantVectorStore(VectorStoreInterface):
@@ -103,6 +137,9 @@ class QdrantVectorStore(VectorStoreInterface):
         if len(documents) != len(embeddings):
             raise ValueError("Number of documents must match number of embeddings")
 
+        if not documents:
+            return []
+
         # Generate IDs if not provided - use integers for Qdrant compatibility
         if ids is None:
             ids = list(range(len(documents)))
@@ -115,18 +152,15 @@ class QdrantVectorStore(VectorStoreInterface):
             ids = list(range(len(documents)))
 
         # Create Qdrant points
-        points = []
-        for i, (doc, embedding) in enumerate(zip(documents, embeddings, strict=False)):
-            # Add the original string ID to the payload for retrieval
-            payload = dict(doc)
-            payload["original_id"] = string_ids[i]
-
-            point = self.models.PointStruct(
+        point_cls = self.models.PointStruct
+        points = [
+            point_cls(
                 id=ids[i],  # Use integer ID for Qdrant
                 vector=embedding,
-                payload=payload,
+                payload={**doc, "original_id": string_ids[i]},
             )
-            points.append(point)
+            for i, (doc, embedding) in enumerate(zip(documents, embeddings, strict=False))
+        ]
 
         try:
             # Upsert points to collection
@@ -146,6 +180,9 @@ class QdrantVectorStore(VectorStoreInterface):
 
     def delete_documents(self, ids: list[str]) -> bool:
         """Delete documents by their IDs."""
+        if not ids:
+            return True
+
         try:
             # Create filter to match documents by original_id
             delete_filter = self.models.Filter(
@@ -226,42 +263,58 @@ class QdrantVectorStore(VectorStoreInterface):
 
     def _format_results(self, results) -> list[dict[str, Any]]:
         """Convert Qdrant results to standardized format."""
-        documents = []
-
         # Handle both direct points list and QueryResponse
         points = results.points if hasattr(results, "points") else results
 
         if not points:
-            return documents
+            return []
+
+        documents: list[dict[str, Any]] = []
+        append = documents.append
+        content_fields = _CONTENT_FIELDS
 
         for point in points:
             # Extract content from payload
             payload = point.payload or {}
 
-            # Get content - try different field names
-            content = ""
-            content_fields = ["content", "text", "document", "body", "description"]
-            for field in content_fields:
-                if field in payload:
-                    content = payload[field]
-                    break
+            # Get content from the first non-empty content field (fast-path "content")
+            content: Any = ""
+            matched_field: str | None = None
+            if "content" in payload:
+                val = payload["content"]
+                if val is not None and (type(val) is not str or val.strip()):
+                    content = val if type(val) is str else str(val)
+                    matched_field = "content"
+            if matched_field is None:
+                for field in content_fields:
+                    if field in payload:
+                        val = payload[field]
+                        if val is not None and (type(val) is not str or val.strip()):
+                            content = val if type(val) is str else str(val)
+                            matched_field = field
+                            break
 
-            # If no content field found, use all text properties
-            if not content:
-                text_properties = []
-                for key, value in payload.items():
-                    if isinstance(value, str) and value.strip():
-                        text_properties.append(f"{key}: {value}")
+            # Copy payload dict in C and pop original_id + the matched content field
+            # so legitimate metadata fields (e.g. description) are preserved.
+            metadata = payload.copy()
+            orig_id = metadata.pop("original_id", None)
+            if matched_field is not None:
+                metadata.pop(matched_field, None)
+
+            # If no content field found, combine non-empty text properties (excluding original_id)
+            if matched_field is None:
+                text_properties = [
+                    f"{key}: {value}" for key, value in metadata.items() if type(value) is str and value.strip()
+                ]
                 content = " | ".join(text_properties)
 
-            # Create metadata (all payload except content field)
-            metadata = {k: v for k, v in payload.items() if k not in content_fields and k != "original_id"}
-            metadata["doc_id"] = payload.get("original_id", str(point.id))
+            metadata["doc_id"] = orig_id if orig_id is not None else str(point.id)
 
             # Convert score (Qdrant returns similarity score, higher is better)
-            score = float(point.score) if hasattr(point, "score") and point.score is not None else 0.0
+            raw_score = getattr(point, "score", None)
+            score = float(raw_score) if raw_score is not None else 0.0
 
-            documents.append(
+            append(
                 {
                     "content": content,
                     "metadata": metadata,
@@ -275,39 +328,113 @@ class QdrantVectorStore(VectorStoreInterface):
         """Convert generic filters to Qdrant filter format."""
         if not filters:
             return None
+        if not isinstance(filters, dict):
+            raise ValueError(f"filters must be a dict, got {type(filters).__name__}")
 
-        must_conditions = []
+        models = self.models
+        field_condition_cls = models.FieldCondition
+        match_value_cls = models.MatchValue
+        match_any_cls = models.MatchAny
+        range_cls = models.Range
+        filter_cls = models.Filter
+
+        must_conditions: list[Any] = []
+        must_not_conditions: list[Any] = []
+        should_conditions: list[Any] = []
+
+        range_ops = _RANGE_OPS
+        eq_ops = _EQ_OPS
+        ne_ops = _NE_OPS
+        in_ops = _IN_OPS
+        nin_ops = _NIN_OPS
 
         for key, value in filters.items():
-            if isinstance(value, str):
-                # Exact string match
-                condition = self.models.FieldCondition(key=key, match=self.models.MatchValue(value=value))
-            elif isinstance(value, int | float):
-                # Exact numeric match
-                condition = self.models.FieldCondition(key=key, match=self.models.MatchValue(value=value))
-            elif isinstance(value, list):
-                # Match any of the values
-                condition = self.models.FieldCondition(key=key, match=self.models.MatchAny(any=value))
-            elif isinstance(value, dict):
-                # Range queries or complex conditions
-                if "gte" in value or "gt" in value or "lte" in value or "lt" in value:
-                    condition = self.models.FieldCondition(
-                        key=key,
-                        range=self.models.Range(
-                            gte=value.get("gte"), gt=value.get("gt"), lte=value.get("lte"), lt=value.get("lt")
-                        ),
-                    )
-                else:
-                    # Skip unsupported filter format
-                    continue
-            else:
-                # Skip unsupported filter type
+            if key in ("$and", "and"):
+                if not isinstance(value, list) or not value:
+                    raise ValueError(f"Operator {key!r} requires a non-empty list of filter dicts")
+                for sub in value:
+                    sub_filter = self._convert_filters(sub)
+                    if sub_filter is not None:
+                        must_conditions.append(sub_filter)
                 continue
 
-            must_conditions.append(condition)
+            if key in ("$or", "or"):
+                if not isinstance(value, list) or not value:
+                    raise ValueError(f"Operator {key!r} requires a non-empty list of filter dicts")
+                for sub in value:
+                    sub_filter = self._convert_filters(sub)
+                    if sub_filter is not None:
+                        should_conditions.append(sub_filter)
+                continue
 
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"Invalid Qdrant filter field name: {key!r}")
+
+            t = type(value)
+            if t is str or t is int or t is bool or t is float:
+                if t is float and not math.isfinite(value):
+                    raise ValueError(f"Non-finite float is not supported in Qdrant filters: {value!r}")
+                must_conditions.append(field_condition_cls(key=key, match=match_value_cls(value=value)))
+            elif t is list or t is tuple:
+                if not value:
+                    raise ValueError(f"Filter list for field {key!r} must not be empty")
+                must_conditions.append(field_condition_cls(key=key, match=match_any_cls(any=list(value))))
+            elif t is dict:
+                if not value:
+                    raise ValueError(f"Empty filter operator dict for field {key!r}")
+                range_bounds: dict[str, int | float] = {}
+                for op, op_val in value.items():
+                    range_key = range_ops.get(op)
+                    if range_key is not None:
+                        range_bounds[range_key] = _validate_qdrant_numeric(op_val, op)
+                    elif op in eq_ops:
+                        if type(op_val) is float and not math.isfinite(op_val):
+                            raise ValueError(f"Non-finite float is not supported in Qdrant filters: {op_val!r}")
+                        must_conditions.append(field_condition_cls(key=key, match=match_value_cls(value=op_val)))
+                    elif op in ne_ops:
+                        if type(op_val) is float and not math.isfinite(op_val):
+                            raise ValueError(f"Non-finite float is not supported in Qdrant filters: {op_val!r}")
+                        must_not_conditions.append(field_condition_cls(key=key, match=match_value_cls(value=op_val)))
+                    elif op in in_ops:
+                        if not isinstance(op_val, list | tuple):
+                            raise ValueError(f"Operator {op!r} requires a list or tuple, got {type(op_val).__name__}")
+                        if not op_val:
+                            raise ValueError(f"Operator {op!r} requires a non-empty list for field {key!r}")
+                        must_conditions.append(field_condition_cls(key=key, match=match_any_cls(any=list(op_val))))
+                    elif op in nin_ops:
+                        if not isinstance(op_val, list | tuple):
+                            raise ValueError(f"Operator {op!r} requires a list or tuple, got {type(op_val).__name__}")
+                        if not op_val:
+                            raise ValueError(f"Operator {op!r} requires a non-empty list for field {key!r}")
+                        must_not_conditions.append(field_condition_cls(key=key, match=match_any_cls(any=list(op_val))))
+                    else:
+                        raise ValueError(f"Unsupported Qdrant filter operator: {op!r}")
+
+                if range_bounds:
+                    must_conditions.append(
+                        field_condition_cls(
+                            key=key,
+                            range=range_cls(
+                                gte=range_bounds.get("gte"),
+                                gt=range_bounds.get("gt"),
+                                lte=range_bounds.get("lte"),
+                                lt=range_bounds.get("lt"),
+                            ),
+                        )
+                    )
+            else:
+                raise ValueError(f"Unsupported filter value type for field {key!r}: {t.__name__}")
+
+        filter_kwargs: dict[str, Any] = {}
         if must_conditions:
-            return self.models.Filter(must=must_conditions)
+            filter_kwargs["must"] = must_conditions
+        if must_not_conditions:
+            filter_kwargs["must_not"] = must_not_conditions
+        if should_conditions:
+            filter_kwargs["should"] = should_conditions
+
+        if filter_kwargs:
+            return filter_cls(**filter_kwargs)
 
         return None
 
