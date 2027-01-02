@@ -134,18 +134,156 @@ class ChatCompletionCallable(Protocol):
 # ---------------------------------------------------------------------------
 
 
+def _parse_field_path(field_path: str) -> tuple[tuple[str, bool], ...]:
+    """Pre-parse a dot-separated field path into ``(key, is_array)`` segments.
+
+    Supports top-level fields (``"category_name"``), nested objects
+    (``"classification.name"``), and array projections (``"results[].category"``).
+    """
+    segments: list[tuple[str, bool]] = []
+    for raw in field_path.split("."):
+        if raw.endswith("[]"):
+            segments.append((raw[:-2], True))
+        else:
+            segments.append((raw, False))
+    return tuple(segments)
+
+
+def _resolve_field_path(obj: Any, segments: tuple[tuple[str, bool], ...]) -> list[Any]:
+    """Resolve all leaf values matching pre-parsed *segments* in *obj*."""
+    current: list[Any] = [obj]
+    for key, is_array in segments:
+        next_values: list[Any] = []
+        if is_array:
+            for item in current:
+                if isinstance(item, dict):
+                    val = item.get(key)
+                    if isinstance(val, list):
+                        next_values.extend(val)
+        elif key.isdigit():
+            idx = int(key)
+            for item in current:
+                if isinstance(item, list) and -len(item) <= idx < len(item):
+                    val = item[idx]
+                    if val is not None:
+                        next_values.append(val)
+                elif isinstance(item, dict):
+                    val = item.get(key)
+                    if val is not None:
+                        next_values.append(val)
+        else:
+            for item in current:
+                if isinstance(item, dict):
+                    val = item.get(key)
+                    if val is not None:
+                        next_values.append(val)
+        if not next_values:
+            return []
+        current = next_values
+    return current
+
+
+def _extract_answer_from_segments(obj: Any, segments: tuple[tuple[str, bool], ...]) -> str | None:
+    """Extract a string answer from a decoded JSON object using pre-parsed *segments*."""
+    values = _resolve_field_path(obj, segments)
+    if not values:
+        return None
+    if len(values) == 1:
+        val = values[0]
+        return val if type(val) is str else str(val)
+    return ", ".join(v if type(v) is str else str(v) for v in values)
+
+
 def _extract_answer_from_json(text: str, field_path: str) -> str | None:
-    """Walk *field_path* (dot-separated) into parsed JSON and return the leaf value."""
+    """Walk *field_path* (dot-separated, supporting ``[]`` array steps) into parsed JSON."""
     try:
         obj = json.loads(text)
     except (json.JSONDecodeError, TypeError):
         return None
-    for key in field_path.split("."):
-        if isinstance(obj, dict):
-            obj = obj.get(key)
-        else:
-            return None
-    return str(obj) if obj is not None else None
+    return _extract_answer_from_segments(obj, _parse_field_path(field_path))
+
+
+def _safe_exp_probability(logprob_score: float | None) -> float | None:
+    """Convert a joint logprob to probability safely without ``OverflowError``."""
+    if logprob_score is None or not math.isfinite(logprob_score):
+        return None
+    if logprob_score >= 0.0:
+        return 1.0
+    try:
+        return math.exp(logprob_score)
+    except OverflowError:
+        return None
+
+
+def _build_feedback_with_probability(
+    *,
+    is_correct: bool,
+    expected: str,
+    got: str | None,
+    probability: float | None,
+    top_alternatives: list[dict[str, Any]],
+    additional_context: dict[str, str],
+    high_confidence_prob: float,
+    low_confidence_prob: float,
+) -> str:
+    """Build feedback for the reflection LLM from a precomputed probability."""
+    got_str = got or "<parse error>"
+
+    if is_correct:
+        if probability is None or probability >= high_confidence_prob:
+            return "Correct."
+        if probability < low_confidence_prob:
+            alt_str = _format_alternatives(top_alternatives, exclude=expected)
+            feedback = (
+                f"Correct but uncertain ({probability:.0%} probability). "
+                f"Model answered '{expected}' but was nearly split with alternatives."
+            )
+            if alt_str:
+                feedback += f" Top alternatives: {alt_str}."
+            feedback += " The model cannot reliably distinguish between these categories with the current prompt."
+            return feedback
+        alt_str = _format_alternatives(top_alternatives, exclude=expected)
+        feedback = f"Correct ({probability:.0%} probability)."
+        if alt_str:
+            feedback += f" Close alternatives: {alt_str}."
+        return feedback
+
+    alt_str = _format_alternatives(top_alternatives, exclude=got_str)
+    correct_alt_prob = _find_alternative_prob(top_alternatives, expected)
+
+    if probability is not None and probability >= high_confidence_prob:
+        feedback = (
+            f"WRONG — model has {probability:.0%} certainty on '{got_str}' "
+            f"but the correct answer is '{expected}'. "
+            "The model has no doubt about its wrong answer; "
+            "the prompt is actively misleading it for this type of input."
+        )
+        if correct_alt_prob is not None:
+            feedback += f" The correct category '{expected}' only had {correct_alt_prob:.1%} probability."
+        if alt_str:
+            feedback += f" Alternatives: {alt_str}."
+        feedback += f" The prompt must add explicit rules to disambiguate '{got_str}' vs '{expected}'."
+    elif probability is not None and probability >= low_confidence_prob:
+        feedback = f"Wrong ({probability:.0%} probability). Expected '{expected}' but got '{got_str}'."
+        if alt_str:
+            feedback += f" Alternatives: {alt_str}."
+        feedback += " The prompt should better guide the model for this case."
+    else:
+        prob_str = f"{probability:.0%} probability" if probability is not None else "unknown confidence"
+        feedback = (
+            f"Wrong ({prob_str}). "
+            f"Expected '{expected}' but got '{got_str}'. "
+            "The model was uncertain — better prompt guidance could fix this."
+        )
+        if alt_str:
+            feedback += f" Alternatives: {alt_str}."
+
+    if additional_context:
+        ctx = "\n".join(f"{k}: {v}" for k, v in additional_context.items())
+        if ctx:
+            feedback += f"\nAdditional context:\n{ctx}"
+
+    return feedback
 
 
 def _build_feedback(
@@ -176,62 +314,17 @@ def _build_feedback(
         Probability threshold below which a *correct* prediction is
         labelled "unreliable".
     """
-    probability = math.exp(logprob_score) if logprob_score is not None else None
-    got_str = got or "<parse error>"
-
-    if is_correct:
-        if probability is None or probability >= high_confidence_prob:
-            feedback = "Correct."
-        elif probability < low_confidence_prob:
-            alt_str = _format_alternatives(top_alternatives, exclude=expected)
-            feedback = (
-                f"Correct but uncertain ({probability:.0%} probability). "
-                f"Model answered '{expected}' but was nearly split with alternatives."
-            )
-            if alt_str:
-                feedback += f" Top alternatives: {alt_str}."
-            feedback += " The model cannot reliably distinguish between these categories with the current prompt."
-        else:
-            alt_str = _format_alternatives(top_alternatives, exclude=expected)
-            feedback = f"Correct ({probability:.0%} probability)."
-            if alt_str:
-                feedback += f" Close alternatives: {alt_str}."
-    else:
-        alt_str = _format_alternatives(top_alternatives, exclude=got_str)
-        correct_alt_prob = _find_alternative_prob(top_alternatives, expected)
-
-        if probability is not None and probability >= high_confidence_prob:
-            feedback = (
-                f"WRONG — model has {probability:.0%} certainty on '{got_str}' "
-                f"but the correct answer is '{expected}'. "
-                "The model has no doubt about its wrong answer; "
-                "the prompt is actively misleading it for this type of input."
-            )
-            if correct_alt_prob is not None:
-                feedback += f" The correct category '{expected}' only had {correct_alt_prob:.1%} probability."
-            if alt_str:
-                feedback += f" Alternatives: {alt_str}."
-            feedback += f" The prompt must add explicit rules to disambiguate '{got_str}' vs '{expected}'."
-        elif probability is not None and probability >= low_confidence_prob:
-            feedback = f"Wrong ({probability:.0%} probability). Expected '{expected}' but got '{got_str}'."
-            if alt_str:
-                feedback += f" Alternatives: {alt_str}."
-            feedback += " The prompt should better guide the model for this case."
-        else:
-            prob_str = f"{probability:.0%} probability" if probability is not None else "unknown confidence"
-            feedback = (
-                f"Wrong ({prob_str}). "
-                f"Expected '{expected}' but got '{got_str}'. "
-                "The model was uncertain — better prompt guidance could fix this."
-            )
-            if alt_str:
-                feedback += f" Alternatives: {alt_str}."
-
-        ctx = "\n".join(f"{k}: {v}" for k, v in additional_context.items())
-        if ctx:
-            feedback += f"\nAdditional context:\n{ctx}"
-
-    return feedback
+    probability = _safe_exp_probability(logprob_score)
+    return _build_feedback_with_probability(
+        is_correct=is_correct,
+        expected=expected,
+        got=got,
+        probability=probability,
+        top_alternatives=top_alternatives,
+        additional_context=additional_context,
+        high_confidence_prob=high_confidence_prob,
+        low_confidence_prob=low_confidence_prob,
+    )
 
 
 def _find_alternative_prob(
@@ -247,12 +340,20 @@ def _find_alternative_prob(
 
 
 def _format_alternatives(alts: list[dict[str, Any]], exclude: str | None = None) -> str:
+    if not alts:
+        return ""
     parts: list[str] = []
-    for alt in alts[:TOP_ALTERNATIVES_IN_FEEDBACK]:
+    append = parts.append
+    limit = TOP_ALTERNATIVES_IN_FEEDBACK
+    count = 0
+    for alt in alts:
+        if count >= limit:
+            break
+        count += 1
         val = alt.get("resolved_value") or alt.get("token", "")
-        prob = alt.get("probability", 0.0)
         if val and val != exclude:
-            parts.append(f"'{val}' ({prob:.0%})")
+            prob = alt.get("probability", 0.0)
+            append(f"'{val}' ({prob:.0%})")
     return ", ".join(parts)
 
 
@@ -377,13 +478,23 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
         self.scoring_strategy: ScoringStrategy = scoring_strategy or LinearBlendScoring(
             low_confidence_threshold=high_confidence_threshold,
         )
-        self.answer_field = answer_field or field_path
+        self._answer_field = answer_field or field_path
+        self._answer_path_segments = _parse_field_path(self._answer_field)
         self.high_confidence_threshold = high_confidence_threshold
         self.low_confidence_threshold = low_confidence_threshold
         self.top_logprobs = top_logprobs
         self.failure_score = failure_score
         self.max_litellm_workers = max_litellm_workers
         self.litellm_batch_completion_kwargs = litellm_batch_completion_kwargs or {}
+
+    @property
+    def answer_field(self) -> str:
+        return self._answer_field
+
+    @answer_field.setter
+    def answer_field(self, value: str) -> None:
+        self._answer_field = value
+        self._answer_path_segments = _parse_field_path(value)
 
     # ------------------------------------------------------------------
     # evaluate
@@ -394,22 +505,32 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
         response: Any,
         data: ConfidenceDataInst,
         capture_traces: bool,
+        *,
+        extract_logprobs_fn: Any = None,
+        answer_segments: tuple[tuple[str, bool], ...] | None = None,
     ) -> tuple[ConfidenceRolloutOutput, float, dict[str, float], ConfidenceTrajectory | None]:
-        """Extract logprobs, compute score, and build feedback from a single response."""
-        from llm_structured_confidence import extract_logprobs
+        """Extract logprobs, compute score, and optionally build trajectory/feedback."""
+        if extract_logprobs_fn is None:
+            from llm_structured_confidence import extract_logprobs as extract_logprobs_fn
+
+        segments = answer_segments if answer_segments is not None else self._answer_path_segments
+        logprob_score: float | None = None
+        top_alternatives: list[dict[str, Any]] = []
 
         try:
             if isinstance(response, Exception):
                 raise response
 
             response_text = self._extract_text(response)
-            parsed_value = _extract_answer_from_json(response_text, self.answer_field)
-
-            logprob_score: float | None = None
-            top_alternatives: list[dict[str, Any]] = []
+            try:
+                decoded = json.loads(response_text)
+            except (json.JSONDecodeError, TypeError):
+                parsed_value = None
+            else:
+                parsed_value = _extract_answer_from_segments(decoded, segments)
 
             try:
-                entries = extract_logprobs(
+                entries = extract_logprobs_fn(
                     response,
                     field_path=self.field_path,
                     response_schema=self.response_schema,
@@ -417,18 +538,23 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
                 if entries:
                     fl = entries[0].field_logprob
                     logprob_score = fl.joint_logprob
-                    top_alternatives = [
-                        {
-                            "token": alt.token,
-                            "probability": alt.probability,
-                            "resolved_value": alt.resolved_value,
-                        }
-                        for alt in fl.top_logprobs
-                    ]
+                    if capture_traces:
+                        top_alternatives = [
+                            {
+                                "token": alt.token,
+                                "probability": alt.probability,
+                                "resolved_value": alt.resolved_value,
+                            }
+                            for alt in fl.top_logprobs
+                        ]
             except Exception:
                 logger.debug("Logprob extraction failed for an example", exc_info=True)
 
-            is_correct = self._check_correctness(parsed_value, data["answer"])
+            expected = data["answer"]
+            if parsed_value is None:
+                is_correct = False
+            else:
+                is_correct = parsed_value.strip().lower() == expected.strip().lower()
             score = self.scoring_strategy.score(is_correct, logprob_score)
 
         except Exception:
@@ -437,19 +563,9 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
             parsed_value = None
             logprob_score = None
             top_alternatives = []
+            expected = data["answer"]
             is_correct = False
             score = self.failure_score
-
-        feedback = _build_feedback(
-            is_correct=is_correct,
-            expected=data["answer"],
-            got=parsed_value,
-            logprob_score=logprob_score,
-            top_alternatives=top_alternatives,
-            additional_context=data.get("additional_context", {}),
-            high_confidence_prob=self.high_confidence_threshold,
-            low_confidence_prob=self.low_confidence_threshold,
-        )
 
         output: ConfidenceRolloutOutput = {
             "full_assistant_response": response_text,
@@ -457,25 +573,35 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
             "logprob_score": logprob_score,
         }
 
-        probability = math.exp(logprob_score) if logprob_score is not None else 0.0
+        probability = _safe_exp_probability(logprob_score)
         obj_scores = {
             "accuracy": 1.0 if is_correct else 0.0,
-            "probability": probability,
+            "probability": probability if probability is not None else 0.0,
         }
 
-        trajectory = None
-        if capture_traces:
-            trajectory = {
-                "data": data,
-                "full_assistant_response": response_text,
-                "parsed_value": parsed_value,
-                "logprob_score": logprob_score,
-                "top_alternatives": top_alternatives,
-                "is_correct": is_correct,
-                "score": score,
-                "feedback": feedback,
-            }
+        if not capture_traces:
+            return output, score, obj_scores, None
 
+        feedback = _build_feedback_with_probability(
+            is_correct=is_correct,
+            expected=expected,
+            got=parsed_value,
+            probability=probability,
+            top_alternatives=top_alternatives,
+            additional_context=data.get("additional_context", {}),
+            high_confidence_prob=self.high_confidence_threshold,
+            low_confidence_prob=self.low_confidence_threshold,
+        )
+        trajectory: ConfidenceTrajectory = {
+            "data": data,
+            "full_assistant_response": response_text,
+            "parsed_value": parsed_value,
+            "logprob_score": logprob_score,
+            "top_alternatives": top_alternatives,
+            "is_correct": is_correct,
+            "score": score,
+            "feedback": feedback,
+        }
         return output, score, obj_scores, trajectory
 
     def evaluate(
@@ -489,6 +615,14 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
         Uses ``litellm.batch_completion`` for parallel LLM calls, then
         post-processes each response to extract logprobs and build feedback.
         """
+        if not batch:
+            return EvaluationBatch(
+                outputs=[],
+                scores=[],
+                trajectories=[] if capture_traces else None,
+                objective_scores=[],
+            )
+
         system_content = next(iter(candidate.values()))
 
         all_messages: list[list[ChatMessage]] = [
@@ -512,29 +646,39 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
                 batch_kwargs["response_format"] = self.response_format
             responses = list(self.litellm.batch_completion(**batch_kwargs))
         else:
+            model_fn = self.model
             responses: list[Any] = []
+            append_resp = responses.append
             for msgs in all_messages:
                 try:
-                    responses.append(self.model(msgs))
+                    append_resp(model_fn(msgs))
                 except Exception as exc:
-                    responses.append(exc)
+                    append_resp(exc)
 
-        outputs: list[ConfidenceRolloutOutput] = []
-        scores: list[float] = []
-        objective_scores_list: list[dict[str, float]] = []
-        trajectories: list[ConfidenceTrajectory] | None = [] if capture_traces else None
+        # Import extract_logprobs once per batch rather than once per example.
+        from llm_structured_confidence import extract_logprobs
 
-        for data, response in zip(batch, responses, strict=True):
-            output, score, obj_scores, trajectory = self._process_response(
+        process_response = self._process_response
+        answer_segments = self._answer_path_segments
+        n = len(batch)
+        outputs: list[ConfidenceRolloutOutput] = [None] * n  # type: ignore[list-item]
+        scores: list[float] = [0.0] * n
+        objective_scores_list: list[dict[str, float]] = [None] * n  # type: ignore[list-item]
+        trajectories: list[ConfidenceTrajectory] | None = [None] * n if capture_traces else None  # type: ignore[list-item]
+
+        for i, (data, response) in enumerate(zip(batch, responses, strict=True)):
+            output, score, obj_scores, trajectory = process_response(
                 response,
                 data,
                 capture_traces,
+                extract_logprobs_fn=extract_logprobs,
+                answer_segments=answer_segments,
             )
-            outputs.append(output)
-            scores.append(score)
-            objective_scores_list.append(obj_scores)
+            outputs[i] = output
+            scores[i] = score
+            objective_scores_list[i] = obj_scores
             if trajectories is not None and trajectory is not None:
-                trajectories.append(trajectory)
+                trajectories[i] = trajectory
 
         return EvaluationBatch(
             outputs=outputs,
@@ -574,14 +718,16 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
         trajectories = eval_batch.trajectories
         assert trajectories is not None, "Trajectories are required to build a reflective dataset."
 
+        safe_exp = _safe_exp_probability
         items: list[ConfidenceReflectiveRecord] = []
+        append = items.append
         for traj in trajectories:
             generated = traj["parsed_value"] or traj["full_assistant_response"]
-            if traj["logprob_score"] is not None:
-                probability = math.exp(traj["logprob_score"])
+            probability = safe_exp(traj["logprob_score"])
+            if probability is not None:
                 generated += f" ({probability:.0%} probability)"
 
-            items.append(
+            append(
                 {
                     "Inputs": traj["data"]["input"],
                     "Generated Outputs": generated,
@@ -601,13 +747,23 @@ class ConfidenceAdapter(GEPAAdapter[ConfidenceDataInst, ConfidenceTrajectory, Co
     def _extract_text(self, response: Any) -> str:
         """Extract the text content from a response object."""
         if hasattr(response, "choices"):
-            return response.choices[0].message.content.strip()
-        if isinstance(response, str):
+            choices = response.choices
+            if not choices:
+                raise ValueError("Response choices list is empty")
+            content = choices[0].message.content
+            if type(content) is str:
+                return content.strip()
+            return "" if content is None else str(content).strip()
+        if type(response) is str:
             return response.strip()
-        if isinstance(response, dict):
-            choices = response.get("choices", [])
+        if type(response) is dict:
+            choices = response.get("choices")
             if choices:
-                return choices[0].get("message", {}).get("content", "").strip()
+                message = choices[0].get("message") or {}
+                content = message.get("content")
+                if type(content) is str:
+                    return content.strip()
+                return "" if content is None else str(content).strip()
         raise TypeError(f"Cannot extract text from response of type {type(response).__name__}")
 
     @staticmethod
