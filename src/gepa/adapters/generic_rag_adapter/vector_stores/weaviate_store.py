@@ -77,11 +77,17 @@ class WeaviateVectorStore(VectorStoreInterface):
         weaviate_filters = self._convert_filters(filters) if filters else None
 
         try:
-            # Execute query
-            if weaviate_filters:
-                response = self.collection.query.near_vector(near_vector=query_vector, limit=k).where(weaviate_filters)
-            else:
-                response = self.collection.query.near_vector(near_vector=query_vector, limit=k)
+            query_kwargs: dict[str, Any] = {
+                "near_vector": query_vector,
+                "limit": k,
+            }
+            if weaviate_filters is not None:
+                query_kwargs["filters"] = weaviate_filters
+            metadata_query_cls = getattr(getattr(self.wvc, "query", None), "MetadataQuery", None)
+            if metadata_query_cls is not None:
+                query_kwargs["return_metadata"] = metadata_query_cls(score=True, distance=True)
+
+            response = self.collection.query.near_vector(**query_kwargs)
 
             # Handle GenerativeReturn object - access .objects attribute
             if hasattr(response, "objects"):
@@ -113,14 +119,17 @@ class WeaviateVectorStore(VectorStoreInterface):
         weaviate_filters = self._convert_filters(filters) if filters else None
 
         try:
-            results = self.collection.query.hybrid(
-                query=query,
-                alpha=alpha,
-                limit=k,
-                where=weaviate_filters,
-                return_metadata=self.wvc.query.MetadataQuery(score=True, explain_score=True),
-                return_properties=["content", "*"],
-            )
+            query_kwargs: dict[str, Any] = {
+                "query": query,
+                "alpha": alpha,
+                "limit": k,
+                "return_metadata": self.wvc.query.MetadataQuery(score=True, explain_score=True),
+                "return_properties": ["content", "*"],
+            }
+            if weaviate_filters is not None:
+                query_kwargs["filters"] = weaviate_filters
+
+            results = self.collection.query.hybrid(**query_kwargs)
 
             return self._format_results(results)
 
@@ -128,7 +137,7 @@ class WeaviateVectorStore(VectorStoreInterface):
             raise RuntimeError(f"Weaviate hybrid search failed: {e!s}") from e
 
     def get_collection_info(self) -> dict[str, Any]:
-        """Get metadata about the Weaviate collection."""
+        """Get metadata about the Weaviate collection without issuing search or vector-fetch RPCs."""
         try:
             # Get collection configuration
             config = self.collection.config.get()
@@ -137,46 +146,13 @@ class WeaviateVectorStore(VectorStoreInterface):
             count_result = self.collection.aggregate.over_all(total_count=True)
             total_count = count_result.total_count
 
-            # Try to determine vector dimensions
-            dimension = 0
-            if hasattr(config, "vector_config") and config.vector_config:
-                # For collections with vector config
-                if hasattr(config.vector_config, "vector_index_config"):
-                    vector_index = config.vector_index_config
-                    if hasattr(vector_index, "distance"):
-                        # This indicates vectors are configured
-                        # Try to get dimension from a sample object
-                        try:
-                            sample = self.collection.query.fetch_objects(limit=1, include_vector=True)
-                            if sample.objects and hasattr(sample.objects[0], "vector") and sample.objects[0].vector:
-                                # Handle both named vectors and default vector
-                                vector_data = sample.objects[0].vector
-                                if isinstance(vector_data, dict):
-                                    # Named vectors case
-                                    for _vector_name, vector_values in vector_data.items():
-                                        if vector_values:
-                                            dimension = len(vector_values)
-                                            break
-                                elif isinstance(vector_data, list):
-                                    # Default vector case
-                                    dimension = len(vector_data)
-                        except Exception:
-                            # If we can't determine dimension from sample, that's ok
-                            pass
-
-            # Determine if hybrid search is supported
-            supports_hybrid = True  # Weaviate generally supports hybrid search
-            try:
-                # Test if hybrid search works by doing a minimal query
-                self.collection.query.hybrid(query="test", limit=1)
-                supports_hybrid = True
-            except Exception:
-                supports_hybrid = False
+            # Check hybrid search capability locally without triggering a live query/vectorizer RPC
+            supports_hybrid = self.supports_hybrid_search()
 
             return {
                 "name": self.collection_name,
                 "document_count": total_count,
-                "dimension": dimension,
+                "dimension": getattr(config, "dimension", 0) or 0,
                 "vector_store_type": "weaviate",
                 "supports_hybrid_search": supports_hybrid,
                 "vectorizer": getattr(config, "vectorizer_config", None),
@@ -194,65 +170,73 @@ class WeaviateVectorStore(VectorStoreInterface):
             }
 
     def supports_hybrid_search(self) -> bool:
-        """Weaviate supports hybrid search."""
-        try:
-            # Test if hybrid search works
-            self.collection.query.hybrid(query="test", limit=1)
-            return True
-        except Exception:
-            return False
+        """Weaviate natively supports hybrid search; check query interface without live RPCs."""
+        query_ns = getattr(self.collection, "query", None)
+        return callable(getattr(query_ns, "hybrid", None))
 
     def supports_metadata_filtering(self) -> bool:
-        """Weaviate supports metadata filtering with where clauses."""
+        """Weaviate supports metadata filtering with v4 Filter objects."""
         return True
+
+    def _resolve_filter_class(self) -> Any:
+        """Resolve Weaviate v4 public Filter class."""
+        query_ns = getattr(self.wvc, "query", None)
+        filter_cls = getattr(query_ns, "Filter", None)
+        if filter_cls is not None:
+            return filter_cls
+        from weaviate.classes.query import Filter
+
+        return Filter
 
     def _convert_filters(self, filters: dict[str, Any]) -> Any:
         """
-        Convert generic filters to Weaviate where clause format.
+        Convert generic filters to Weaviate v4 Filter objects.
 
-        Generic format: {"key": "value", "key2": {"$gt": 5}}
-        Weaviate format uses Filter class
+        Generic format: {"key": "value", "key2": {"$gt": 5}} or {"key2": {"gt": 5}}
         """
         if not filters:
             return None
 
-        try:
-            from weaviate.collections.classes.filters import Filter
-        except ImportError:
-            # Fallback if Filter class not available
-            return None
-
+        filter_cls = self._resolve_filter_class()
         filter_conditions = []
 
         for key, value in filters.items():
             if isinstance(value, dict):
-                # Handle operator-based filters
+                # Handle operator-based filters (both $-prefixed and bare forms)
                 for op, op_value in value.items():
-                    if op == "$eq" or op == "equal":
-                        filter_conditions.append(Filter.by_property(key).equal(op_value))
-                    elif op == "$ne" or op == "not_equal":
-                        filter_conditions.append(Filter.by_property(key).not_equal(op_value))
-                    elif op == "$gt" or op == "greater_than":
-                        filter_conditions.append(Filter.by_property(key).greater_than(op_value))
-                    elif op == "$gte" or op == "greater_equal":
-                        filter_conditions.append(Filter.by_property(key).greater_or_equal(op_value))
-                    elif op == "$lt" or op == "less_than":
-                        filter_conditions.append(Filter.by_property(key).less_than(op_value))
-                    elif op == "$lte" or op == "less_equal":
-                        filter_conditions.append(Filter.by_property(key).less_or_equal(op_value))
-                    elif op == "$in" or op == "contains_any":
-                        if isinstance(op_value, list):
-                            filter_conditions.append(Filter.by_property(key).contains_any(op_value))
-                    elif op == "$like" or op == "like":
-                        filter_conditions.append(Filter.by_property(key).like(op_value))
+                    if op in ("$eq", "eq", "equal"):
+                        filter_conditions.append(filter_cls.by_property(key).equal(op_value))
+                    elif op in ("$ne", "ne", "not_equal"):
+                        filter_conditions.append(filter_cls.by_property(key).not_equal(op_value))
+                    elif op in ("$gt", "gt", "greater_than"):
+                        filter_conditions.append(filter_cls.by_property(key).greater_than(op_value))
+                    elif op in ("$gte", "gte", "greater_equal"):
+                        filter_conditions.append(filter_cls.by_property(key).greater_or_equal(op_value))
+                    elif op in ("$lt", "lt", "less_than"):
+                        filter_conditions.append(filter_cls.by_property(key).less_than(op_value))
+                    elif op in ("$lte", "lte", "less_equal"):
+                        filter_conditions.append(filter_cls.by_property(key).less_or_equal(op_value))
+                    elif op in ("$in", "in", "contains_any"):
+                        if isinstance(op_value, list | tuple | set):
+                            filter_conditions.append(filter_cls.by_property(key).contains_any(list(op_value)))
+                        else:
+                            raise ValueError(
+                                f"Operator '{op}' requires a sequence of values, got {type(op_value).__name__}"
+                            )
+                    elif op in ("$like", "like"):
+                        filter_conditions.append(filter_cls.by_property(key).like(op_value))
+                    else:
+                        raise ValueError(f"Unsupported Weaviate filter operator: {op!r}")
+            elif isinstance(value, list | tuple | set):
+                filter_conditions.append(filter_cls.by_property(key).contains_any(list(value)))
             else:
                 # Simple equality filter
-                filter_conditions.append(Filter.by_property(key).equal(value))
+                filter_conditions.append(filter_cls.by_property(key).equal(value))
 
         # Combine all conditions with AND
         if len(filter_conditions) == 1:
             return filter_conditions[0]
-        elif len(filter_conditions) > 1:
+        if len(filter_conditions) > 1:
             combined_filter = filter_conditions[0]
             for condition in filter_conditions[1:]:
                 combined_filter = combined_filter & condition
@@ -273,44 +257,57 @@ class WeaviateVectorStore(VectorStoreInterface):
         if not objects_list:
             return documents
 
+        content_fields = ("content", "text", "document", "body", "description")
+        default_content_fields = frozenset(("content", "text", "document", "body"))
+
         for obj in objects_list:
-            # Get the content - try different property names
             content = ""
+            matched_field: str | None = None
             properties = obj.properties
 
-            # Common content field names
-            content_fields = ["content", "text", "document", "body", "description"]
             for field in content_fields:
                 if field in properties:
                     content = properties[field]
+                    matched_field = field
                     break
 
             # If no content field found, use all text properties
             if not content:
-                text_properties = []
-                for key, value in properties.items():
-                    if isinstance(value, str) and value.strip():
-                        text_properties.append(f"{key}: {value}")
+                text_properties = [
+                    f"{key}: {value}" for key, value in properties.items() if isinstance(value, str) and value.strip()
+                ]
                 content = " | ".join(text_properties)
 
-            # Extract metadata (all properties except content)
+            # Extract metadata (excluding the field used as document content)
             metadata = {}
             for key, value in properties.items():
-                if key not in ["content", "text", "document", "body"] or not content:
+                if not content:
+                    metadata[key] = value
+                elif matched_field is not None:
+                    if key != matched_field and (
+                        matched_field not in default_content_fields or key not in default_content_fields
+                    ):
+                        metadata[key] = value
+                elif key not in default_content_fields:
                     metadata[key] = value
 
             # Add UUID as doc_id in metadata
             metadata["doc_id"] = str(obj.uuid)
 
-            # Calculate similarity score from distance or use provided score
+            # Calculate similarity score from metadata score or distance
             score = 0.0
-            if hasattr(obj.metadata, "score") and obj.metadata.score is not None:
-                score = float(obj.metadata.score)
-            elif hasattr(obj.metadata, "distance") and obj.metadata.distance is not None:
-                # Convert distance to similarity (assuming cosine distance)
-                # Weaviate cosine distance is between 0 and 2, similarity = 1 - (distance/2)
-                distance = float(obj.metadata.distance)
-                score = max(0.0, 1.0 - (distance / 2.0))
+            obj_metadata = getattr(obj, "metadata", None)
+            if obj_metadata is not None:
+                meta_score = getattr(obj_metadata, "score", None)
+                if meta_score is not None:
+                    score = float(meta_score)
+                else:
+                    meta_distance = getattr(obj_metadata, "distance", None)
+                    if meta_distance is not None:
+                        # Convert distance to similarity (assuming cosine distance)
+                        # Weaviate cosine distance is between 0 and 2, similarity = 1 - (distance/2)
+                        distance = float(meta_distance)
+                        score = max(0.0, 1.0 - (distance / 2.0))
 
             documents.append({"content": content, "metadata": metadata, "score": score})
 
