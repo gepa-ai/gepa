@@ -297,7 +297,7 @@ class GEPAState(Generic[RolloutOutput, DataId]):
 
         # Validate that objective scores are provided for frontier types that require them
         if frontier_type in ("objective", "hybrid", "cartesian"):
-            if not base_evaluation.objective_scores_by_val_id:
+            if not base_objective_aggregates:
                 raise ValueError(
                     f"frontier_type='{frontier_type}' requires objective_scores to be provided by the evaluator, "
                     f"but none were found. Use an evaluator that returns objective_scores or use frontier_type='instance'."
@@ -979,8 +979,9 @@ class GEPAState(Generic[RolloutOutput, DataId]):
     ) -> ProgramIdx:
         # Reject incomplete evaluations before changing candidates, frontiers,
         # or best-output artifacts. The engine may continue after this error.
+        objective_scores = self._aggregate_objective_scores(valset_evaluation.objective_scores_by_val_id)
         if self.frontier_type in ("objective", "hybrid", "cartesian"):
-            if not valset_evaluation.objective_scores_by_val_id:
+            if not objective_scores:
                 raise ValueError(
                     f"frontier_type='{self.frontier_type}' requires objective_scores to be provided by the evaluator, "
                     f"but none were found in the evaluation result."
@@ -1006,7 +1007,6 @@ class GEPAState(Generic[RolloutOutput, DataId]):
 
         valset_scores = dict(valset_evaluation.scores_by_val_id)
         self.prog_candidate_val_subscores.append(valset_scores)
-        objective_scores = self._aggregate_objective_scores(valset_evaluation.objective_scores_by_val_id)
         self.prog_candidate_objective_scores.append(objective_scores)
 
         for val_id, score in valset_scores.items():
