@@ -1,9 +1,82 @@
 # Copyright (c) 2025 Lakshya A Agrawal and the GEPA contributors
 # https://github.com/gepa-ai/gepa
 
+import math
 from typing import Any
 
 from gepa.adapters.generic_rag_adapter.vector_store_interface import VectorStoreInterface
+
+_CONTENT_FIELDS: tuple[str, ...] = ("content", "text", "document", "body", "description")
+
+_RANGE_OPS: dict[str, str] = {
+    "$gt": ">",
+    "gt": ">",
+    "greater_than": ">",
+    "$gte": ">=",
+    "gte": ">=",
+    "greater_equal": ">=",
+    "$lt": "<",
+    "lt": "<",
+    "less_than": "<",
+    "$lte": "<=",
+    "lte": "<=",
+    "less_equal": "<=",
+}
+_EQ_OPS: frozenset[str] = frozenset(("$eq", "eq", "equal"))
+_NE_OPS: frozenset[str] = frozenset(("$ne", "ne", "not_equal"))
+_IN_OPS: frozenset[str] = frozenset(("$in", "in"))
+_NIN_OPS: frozenset[str] = frozenset(("$nin", "nin", "not_in"))
+
+_CONTROL_ESCAPE_TABLE: dict[int, str] = {
+    ord("\n"): "\\n",
+    ord("\r"): "\\r",
+    ord("\t"): "\\t",
+    ord("\b"): "\\b",
+    ord("\f"): "\\f",
+    **{i: f"\\x{i:02x}" for i in range(0x20) if i not in (8, 9, 10, 12, 13)},
+    0x7F: "\\x7f",
+}
+
+
+def _escape_milvus_string(value: str) -> str:
+    """Escape a Python string for a Milvus double-quoted expression literal."""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    if not escaped.isprintable():
+        escaped = escaped.translate(_CONTROL_ESCAPE_TABLE)
+    return escaped
+
+
+def _is_valid_milvus_field(key: Any) -> bool:
+    """Return True if *key* is a safe ASCII Milvus field identifier or dotted JSON path."""
+    if type(key) is not str or not key:
+        return False
+    if key.isascii() and key.isidentifier():
+        return True
+    if "." in key:
+        return all(part and part.isascii() and part.isidentifier() for part in key.split("."))
+    return False
+
+
+def _format_milvus_list(values: list[Any] | tuple[Any, ...]) -> str:
+    """Format a sequence of scalar values for a Milvus IN list."""
+    isfinite = math.isfinite
+    parts: list[str] = []
+    append = parts.append
+    for v in values:
+        t = type(v)
+        if t is str:
+            append(f'"{_escape_milvus_string(v)}"')
+        elif t is bool:
+            append("true" if v else "false")
+        elif t is int:
+            append(str(v))
+        elif t is float:
+            if not isfinite(v):
+                raise ValueError(f"Non-finite float is not supported in Milvus filters: {v!r}")
+            append(str(v))
+        else:
+            raise ValueError(f"Unsupported Milvus filter value type: {t.__name__}")
+    return ", ".join(parts)
 
 
 class MilvusVectorStore(VectorStoreInterface):
@@ -74,10 +147,11 @@ class MilvusVectorStore(VectorStoreInterface):
         filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Search using a pre-computed query vector."""
-        try:
-            # Convert filters to Milvus expression format
-            filter_expr = self._convert_filters(filters) if filters else None
+        # Convert and validate filters before invoking the backend so invalid
+        # filter arguments raise ValueError directly.
+        filter_expr = self._convert_filters(filters) if filters else None
 
+        try:
             # Perform vector search
             results = self.client.search(
                 collection_name=self.collection_name,
@@ -102,22 +176,24 @@ class MilvusVectorStore(VectorStoreInterface):
         if len(documents) != len(embeddings):
             raise ValueError("Number of documents must match number of embeddings")
 
+        if not documents:
+            return []
+
         # Generate IDs if not provided
         if ids is None:
             ids = [f"doc_{i}" for i in range(len(documents))]
         elif len(ids) != len(documents):
             raise ValueError("Number of IDs must match number of documents")
 
-        # Prepare data for insertion
-        data_to_insert = []
-        for doc_id, doc, embedding in zip(ids, documents, embeddings, strict=False):
-            # Milvus requires consistent field structure
-            record = {
+        # Prepare data for insertion without letting doc keys overwrite id/vector
+        data_to_insert = [
+            {
+                **doc,
                 "id": doc_id,
                 "vector": embedding,
-                **doc,  # Include all document fields
             }
-            data_to_insert.append(record)
+            for doc_id, doc, embedding in zip(ids, documents, embeddings, strict=False)
+        ]
 
         try:
             # Insert data into collection
@@ -154,13 +230,14 @@ class MilvusVectorStore(VectorStoreInterface):
             # Get collection statistics
             stats = self.client.get_collection_stats(self.collection_name)
 
-            # Extract vector field information
+            # Extract vector field information (supports both string type names and pymilvus DataType enums)
             vector_field = None
             dimension = 0
             for field in description.get("fields", []):
-                if field.get("type") == "FloatVector":
+                field_type = field.get("type")
+                if field_type == "FloatVector" or getattr(field_type, "name", None) == "FLOAT_VECTOR":
                     vector_field = field.get("name", "vector")
-                    dimension = field.get("params", {}).get("dim", 0)
+                    dimension = field.get("params", {}).get("dim", 0) or field.get("dim", 0)
                     break
 
             return {
@@ -205,49 +282,87 @@ class MilvusVectorStore(VectorStoreInterface):
 
     def _format_results(self, results) -> list[dict[str, Any]]:
         """Convert Milvus results to standardized format."""
-        documents = []
-
         # Milvus returns nested list: results[0] contains hits for first query vector
         if not results or not results[0]:
-            return documents
+            return []
 
         hits = results[0]  # Get hits for our single query vector
+        documents: list[dict[str, Any]] = []
+        append = documents.append
+        content_fields = _CONTENT_FIELDS
 
         for hit in hits:
-            # Extract fields from hit
-            hit_id = hit.get("id", "")
-            distance = hit.get("distance", 0.0)
+            # MilvusClient.search() nests output fields under hit["entity"]; also
+            # support flat hit dicts for backward compatibility with custom mocks.
+            raw_entity = hit.get("entity")
+            if type(raw_entity) is dict:
+                fields = raw_entity
+                hit_id = hit.get("id")
+                if hit_id is None:
+                    hit_id = raw_entity.get("id", "")
+                distance = hit.get("distance")
+                if distance is None:
+                    distance = raw_entity.get("distance", 0.0)
+            else:
+                fields = hit
+                hit_id = hit.get("id", "")
+                distance = hit.get("distance", 0.0)
 
-            # Extract content - try different field names
-            content = ""
-            content_fields = ["content", "text", "document", "body", "description"]
-            for field in content_fields:
-                if field in hit:
-                    content = hit[field]
-                    break
+            # Extract content from the first non-empty content field (fast-path "content")
+            content: Any = ""
+            matched_field: str | None = None
+            if "content" in fields:
+                val = fields["content"]
+                if val is not None and (type(val) is not str or val.strip()):
+                    content = val if type(val) is str else str(val)
+                    matched_field = "content"
+            if matched_field is None:
+                for field in content_fields:
+                    if field in fields:
+                        val = fields[field]
+                        if val is not None and (type(val) is not str or val.strip()):
+                            content = val if type(val) is str else str(val)
+                            matched_field = field
+                            break
 
-            # If no content field found, combine text fields
-            if not content:
-                text_properties = []
-                for key, value in hit.items():
-                    if isinstance(value, str) and value.strip() and key not in ["id", "distance"]:
-                        text_properties.append(f"{key}: {value}")
+            # If no content field found, combine non-empty text fields
+            if matched_field is None:
+                text_properties = [
+                    f"{key}: {value}"
+                    for key, value in fields.items()
+                    if type(value) is str and value.strip() and key not in ("id", "distance", "vector")
+                ]
                 content = " | ".join(text_properties)
 
-            # Create metadata (all fields except content and system fields)
-            metadata = {}
-            system_fields = ["id", "distance", "vector"] + content_fields
-            for key, value in hit.items():
-                if key not in system_fields:
-                    metadata[key] = value
-            metadata["doc_id"] = str(hit_id)
+            # Copy fields dict in C and pop only system keys + the matched content
+            # field so legitimate metadata fields (e.g. description) are preserved.
+            metadata = fields.copy()
+            pop = metadata.pop
+            pop("id", None)
+            pop("distance", None)
+            pop("vector", None)
+            if fields is not hit:
+                pop("entity", None)
+            if matched_field is not None:
+                pop(matched_field, None)
+            metadata["doc_id"] = hit_id if type(hit_id) is str else str(hit_id)
 
             # Convert distance to similarity score (Milvus returns distance, lower is better)
             # For cosine distance: similarity = 1 - distance
             # For L2 distance: similarity = 1 / (1 + distance)
-            score = max(0.0, 1.0 - distance) if distance <= 1.0 else 1.0 / (1.0 + distance)
+            if distance == distance:  # fast NaN guard
+                if distance <= 1.0:
+                    score = 1.0 - distance
+                    if score < 0.0:
+                        score = 0.0
+                    elif score > 1.0:
+                        score = 1.0
+                else:
+                    score = 1.0 / (1.0 + distance)
+            else:
+                score = 0.0
 
-            documents.append(
+            append(
                 {
                     "content": content,
                     "metadata": metadata,
@@ -257,45 +372,137 @@ class MilvusVectorStore(VectorStoreInterface):
 
         return documents
 
-    def _convert_filters(self, filters: dict[str, Any]) -> str:
-        """Convert generic filters to Milvus expression format."""
+    def _convert_filters(self, filters: dict[str, Any]) -> str | None:
+        """Convert generic filters to a safe Milvus boolean expression."""
+        return self._convert_filters_impl(filters, wrap_multi=False)
+
+    def _convert_filters_impl(self, filters: dict[str, Any], *, wrap_multi: bool) -> str | None:
         if not filters:
             return None
+        if not isinstance(filters, dict):
+            raise ValueError(f"filters must be a dict, got {type(filters).__name__}")
 
-        expressions = []
+        expressions: list[str] = []
+        append = expressions.append
+        escape_str = _escape_milvus_string
+        isfinite = math.isfinite
+        range_ops = _RANGE_OPS
+        eq_ops = _EQ_OPS
+        ne_ops = _NE_OPS
+        in_ops = _IN_OPS
+        nin_ops = _NIN_OPS
 
         for key, value in filters.items():
-            if isinstance(value, str):
-                # String exact match
-                expressions.append(f'{key} == "{value}"')
-            elif isinstance(value, int | float):
-                # Numeric exact match
-                expressions.append(f"{key} == {value}")
-            elif isinstance(value, list):
-                # IN clause for multiple values
-                if all(isinstance(v, str) for v in value):
-                    values_str = '", "'.join(value)
-                    expressions.append(f'{key} in ["{values_str}"]')
-                else:
-                    values_str = ", ".join(str(v) for v in value)
-                    expressions.append(f"{key} in [{values_str}]")
-            elif isinstance(value, dict):
-                # Range queries
-                range_conditions = []
-                if "gte" in value:
-                    range_conditions.append(f"{key} >= {value['gte']}")
-                if "gt" in value:
-                    range_conditions.append(f"{key} > {value['gt']}")
-                if "lte" in value:
-                    range_conditions.append(f"{key} <= {value['lte']}")
-                if "lt" in value:
-                    range_conditions.append(f"{key} < {value['lt']}")
+            if key in ("$and", "and"):
+                if not isinstance(value, list) or not value:
+                    raise ValueError(f"Operator {key!r} requires a non-empty list of filter dicts")
+                sub_exprs = [
+                    expr for sub in value if (expr := self._convert_filters_impl(sub, wrap_multi=False)) is not None
+                ]
+                if sub_exprs:
+                    clause = " and ".join(sub_exprs)
+                    append(f"({clause})" if len(sub_exprs) > 1 else clause)
+                continue
 
-                if range_conditions:
-                    expressions.append(" and ".join(range_conditions))
+            if key in ("$or", "or"):
+                if not isinstance(value, list) or not value:
+                    raise ValueError(f"Operator {key!r} requires a non-empty list of filter dicts")
+                sub_exprs = [
+                    expr for sub in value if (expr := self._convert_filters_impl(sub, wrap_multi=True)) is not None
+                ]
+                if sub_exprs:
+                    clause = " or ".join(sub_exprs)
+                    append(f"({clause})" if len(sub_exprs) > 1 or wrap_multi else clause)
+                continue
+
+            if not _is_valid_milvus_field(key):
+                raise ValueError(f"Invalid Milvus filter field name: {key!r}")
+
+            t = type(value)
+            if t is str:
+                append(f'{key} == "{escape_str(value)}"')
+            elif t is int:
+                append(f"{key} == {value}")
+            elif t is bool:
+                append(f"{key} == {'true' if value else 'false'}")
+            elif t is float:
+                if not isfinite(value):
+                    raise ValueError(f"Non-finite float is not supported in Milvus filters: {value!r}")
+                append(f"{key} == {value}")
+            elif t is list or t is tuple:
+                if not value:
+                    append("false")
+                else:
+                    append(f"{key} in [{_format_milvus_list(value)}]")
+            elif t is dict:
+                if not value:
+                    raise ValueError(f"Empty filter operator dict for field {key!r}")
+                op_conditions: list[str] = []
+                op_append = op_conditions.append
+                for op, op_val in value.items():
+                    sym = range_ops.get(op)
+                    if sym is not None:
+                        vt = type(op_val)
+                        if vt is int:
+                            op_append(f"{key} {sym} {op_val}")
+                        elif vt is float:
+                            if not isfinite(op_val):
+                                raise ValueError(f"Non-finite float is not supported for operator {op!r}: {op_val!r}")
+                            op_append(f"{key} {sym} {op_val}")
+                        else:
+                            raise ValueError(f"Operator {op!r} requires a finite numeric value, got {vt.__name__}")
+                    elif op in eq_ops:
+                        vt = type(op_val)
+                        if vt is str:
+                            op_append(f'{key} == "{escape_str(op_val)}"')
+                        elif vt is bool:
+                            op_append(f"{key} == {'true' if op_val else 'false'}")
+                        elif vt is int:
+                            op_append(f"{key} == {op_val}")
+                        elif vt is float:
+                            if not isfinite(op_val):
+                                raise ValueError(f"Non-finite float is not supported in Milvus filters: {op_val!r}")
+                            op_append(f"{key} == {op_val}")
+                        else:
+                            raise ValueError(f"Unsupported Milvus filter value type: {vt.__name__}")
+                    elif op in ne_ops:
+                        vt = type(op_val)
+                        if vt is str:
+                            op_append(f'{key} != "{escape_str(op_val)}"')
+                        elif vt is bool:
+                            op_append(f"{key} != {'true' if op_val else 'false'}")
+                        elif vt is int:
+                            op_append(f"{key} != {op_val}")
+                        elif vt is float:
+                            if not isfinite(op_val):
+                                raise ValueError(f"Non-finite float is not supported in Milvus filters: {op_val!r}")
+                            op_append(f"{key} != {op_val}")
+                        else:
+                            raise ValueError(f"Unsupported Milvus filter value type: {vt.__name__}")
+                    elif op in in_ops:
+                        if not isinstance(op_val, list | tuple):
+                            raise ValueError(f"Operator {op!r} requires a list or tuple, got {type(op_val).__name__}")
+                        if not op_val:
+                            op_append("false")
+                        else:
+                            op_append(f"{key} in [{_format_milvus_list(op_val)}]")
+                    elif op in nin_ops:
+                        if not isinstance(op_val, list | tuple):
+                            raise ValueError(f"Operator {op!r} requires a list or tuple, got {type(op_val).__name__}")
+                        if not op_val:
+                            op_append("true")
+                        else:
+                            op_append(f"not ({key} in [{_format_milvus_list(op_val)}])")
+                    else:
+                        raise ValueError(f"Unsupported Milvus filter operator: {op!r}")
+                clause = " and ".join(op_conditions)
+                append(f"({clause})" if len(op_conditions) > 1 else clause)
+            else:
+                raise ValueError(f"Unsupported filter value type for field {key!r}: {t.__name__}")
 
         if expressions:
-            return " and ".join(expressions)
+            clause = " and ".join(expressions)
+            return f"({clause})" if wrap_multi and len(expressions) > 1 else clause
 
         return None
 
