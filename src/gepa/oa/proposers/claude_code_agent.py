@@ -294,6 +294,11 @@ class ClaudeCodeAgentProposer:
 
         if parent_iteration_dir is not None:
             self._copy_parent_iteration(parent_iteration_dir, subdir / "parent")
+            comps_dst = subdir / "parent" / "components"
+            if not comps_dst.is_dir():
+                comps_dst.mkdir(parents=True, exist_ok=True)
+                for name, text in candidate.items():
+                    (comps_dst / f"{name_to_stem[name]}.txt").write_text(text)
         else:
             # First iteration or state unreadable: materialize parent texts
             # directly so the agent still has something to read, with no
