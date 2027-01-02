@@ -62,6 +62,40 @@ class TaskResult:
     output: str
 
 
+import re
+
+_PYTEST_PASSED_SUMMARY_RE = re.compile(r"\b[1-9]\d*\s+passed\b", re.IGNORECASE)
+_PYTEST_FAILED_SUMMARY_RE = re.compile(r"\b[1-9]\d*\s+(?:failed|errors?)\b", re.IGNORECASE)
+_PYTEST_FAILURE_MARKER_RE = re.compile(r"\b(?:FAILED|ERROR|ERRORS)\b")
+_PYTEST_PASSED_MARKER_RE = re.compile(r"\bPASSED\b")
+_PYTEST_ZERO_PASSED_RE = re.compile(r"\b0\s+passed\b", re.IGNORECASE)
+
+
+def _stop_and_remove_container(container: Any) -> None:
+    """Stop and remove a Docker container without leaking removal when stop fails."""
+    try:
+        container.stop()
+    except Exception:
+        pass
+    try:
+        container.remove()
+    except Exception as e:
+        print(f"  WARNING: Failed to cleanup container: {e}")
+
+
+def _parse_test_output_passed(test_output: str, timed_out: bool) -> bool:
+    """Return True only when pytest output shows positive pass evidence with no failures, errors, or timeout."""
+    if timed_out or not test_output or "Patch Apply Failed" in test_output:
+        return False
+    if _PYTEST_FAILED_SUMMARY_RE.search(test_output) or _PYTEST_FAILURE_MARKER_RE.search(test_output):
+        return False
+    if _PYTEST_PASSED_SUMMARY_RE.search(test_output):
+        return True
+    if _PYTEST_PASSED_MARKER_RE.search(test_output) and not _PYTEST_ZERO_PASSED_RE.search(test_output):
+        return True
+    return False
+
+
 class SWEHarness:
     def __init__(self):
         """Initialize harness with SWE-smith Docker containers."""
@@ -81,11 +115,8 @@ class SWEHarness:
             else:
                 rootless_socket = f"unix:///run/user/{uid}/docker.sock"
 
-            # Check if rootless socket exists
-            import pathlib
-
             socket_path = rootless_socket.replace("unix://", "")
-            if pathlib.Path(socket_path).exists():
+            if Path(socket_path).exists():
                 os.environ["DOCKER_HOST"] = rootless_socket
                 print(f"  Using rootless Docker: {rootless_socket}")
 
@@ -103,6 +134,12 @@ class SWEHarness:
                 f"  export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock"
             ) from e
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
     def setup_task(self, task_instance: dict[str, Any]):
         """Setup task environment using SWE-smith Docker container.
 
@@ -110,12 +147,10 @@ class SWEHarness:
             task_instance: Full SWE-smith task instance
         """
         # Cleanup previous container if any
-        if self.container:
-            try:
-                self.container.stop()
-                self.container.remove()
-            except Exception:
-                pass
+        if self.container is not None:
+            prev_container = self.container
+            self.container = None
+            _stop_and_remove_container(prev_container)
 
         # Get container from SWE-smith
         # The container comes with:
@@ -128,9 +163,11 @@ class SWEHarness:
         # - HEAD~1: Bug commit WITH test files (for evaluation)
         # The agent works at HEAD. Verification uses run_patch_in_container which
         # handles the proper checkout to HEAD~1 for testing.
-        self.repo_profile = registry.get_from_inst(task_instance)
+        repo_profile = registry.get_from_inst(task_instance)
+        container = repo_profile.get_container(task_instance)
+        self.repo_profile = repo_profile
         self.current_task = task_instance
-        self.container = self.repo_profile.get_container(task_instance)
+        self.container = container
         print(f"  Docker container created: {self.container.id[:12]}")
 
     def run_agent(
@@ -162,9 +199,9 @@ class SWEHarness:
         if config_path is None:
             config_path = os.path.join(os.path.dirname(__file__), "mini_swe_agent_config", "mini.yaml")
         with open(config_path) as f:
-            config = yaml.safe_load(f)
+            config = yaml.safe_load(f) or {}
         # Extract only supported fields from agent config
-        full_agent_config = config.get("agent", {})
+        full_agent_config = config.get("agent") or {}
         # DefaultAgent only accepts these template fields + limits
         supported_fields = [
             "system_template",
@@ -179,8 +216,8 @@ class SWEHarness:
         agent_config["step_limit"] = 50  # Max steps per task
 
         # Get model kwargs from config and add OpenAI regional endpoint if needed
-        model_config = config.get("model", {})
-        model_kwargs = model_config.get("model_kwargs", {}).copy()
+        model_config = config.get("model") or {}
+        model_kwargs = dict(model_config.get("model_kwargs") or {})
 
         # Add OpenAI regional endpoint (us.api.openai.com) if using OpenAI models
         if "openai" in model_name.lower() or model_name.startswith("gpt-"):
@@ -220,10 +257,10 @@ class SWEHarness:
 
             # Extract the full conversation trace from agent.messages
             # This contains the agent's reasoning, actions, and tool outputs
-            trace = "\n\n".join([f"[{msg['role'].upper()}]\n{msg['content']}" for msg in agent.messages])
+            trace = "\n\n".join(f"[{msg['role'].upper()}]\n{msg['content']}" for msg in agent.messages)
 
             # Calculate metrics
-            num_steps = len([m for m in agent.messages if m.get("role") == "assistant"])
+            num_steps = sum(1 for m in agent.messages if m.get("role") == "assistant")
 
             # Use LiteLLM's token counter for accurate count
             try:
@@ -245,7 +282,7 @@ class SWEHarness:
 
             # Generate patch of changes from Docker container
             result = self.container.exec_run("git diff", workdir="/testbed")
-            patch = result.output.decode() if result.output else ""
+            patch = result.output.decode("utf-8", errors="replace") if result.output else ""
 
             # Explicit cleanup to prevent memory leaks
             del agent
@@ -324,18 +361,8 @@ class SWEHarness:
                         return False, f"Patch Apply Failed. See {run_log}"
                 return False, "Test output file not found - tests never ran"
 
-            # Parse test results - check for failures in the output
-            # SWE-smith uses pytest, so we look for standard pytest markers
-            passed = not timed_out and "FAILED" not in test_output and "ERROR" not in test_output
-
-            # Also check exit code from the log if available
-            if "PASSED" in test_output or "passed" in test_output.lower():
-                passed = True
-
-            # Double-check for patch apply failures in test output
-            if "Patch Apply Failed" in test_output:
-                passed = False
-
+            # Parse test results - require positive pass evidence with no failure/error/timeout markers
+            passed = _parse_test_output_passed(test_output, timed_out)
             return passed, test_output
 
         except Exception as e:
@@ -345,10 +372,21 @@ class SWEHarness:
 
     def cleanup(self):
         """Cleanup Docker container after run."""
-        if self.container:
-            try:
-                self.container.stop()
-                self.container.remove()
-                self.container = None
-            except Exception as e:
-                print(f"  WARNING: Failed to cleanup container: {e}")
+        if self.container is not None:
+            container = self.container
+            self.container = None
+            self.repo_profile = None
+            self.current_task = None
+            _stop_and_remove_container(container)
+
+    def close(self):
+        """Cleanup active container and close the underlying Docker client."""
+        try:
+            self.cleanup()
+        finally:
+            docker_client = getattr(self, "docker_client", None)
+            if docker_client is not None:
+                try:
+                    docker_client.close()
+                except Exception:
+                    pass
