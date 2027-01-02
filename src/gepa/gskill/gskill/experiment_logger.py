@@ -8,12 +8,72 @@ Logs everything needed for analysis:
 - Aggregated statistics
 """
 
+from __future__ import annotations
+
+import hashlib
 import json
+import os
+import re
+import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+_UNSAFE_PATH_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _sanitize_run_id(value: str) -> str:
+    """Sanitize a run identifier into a single safe directory component."""
+    cleaned = _UNSAFE_PATH_RE.sub("_", value.strip())
+    cleaned = cleaned.strip("._")
+    return cleaned
+
+
+def _extract_short_repo(repo: str) -> str:
+    """Extract a short repository slug without assuming '__' is present."""
+    stripped = repo.strip()
+    if not stripped:
+        return ""
+    if "__" in stripped:
+        parts = [p for p in stripped.split("__") if p]
+        if not parts:
+            return ""
+        candidate = parts[-1] if len(parts) > 1 else parts[0]
+    elif "/" in stripped:
+        candidate = stripped.rsplit("/", 1)[-1]
+    else:
+        candidate = stripped
+    return _sanitize_run_id(candidate)
+
+
+def _eval_batch_to_dict(metrics: EvalBatchMetrics) -> dict[str, Any]:
+    """Serialize EvalBatchMetrics directly without dataclasses.asdict() deepcopy overhead."""
+    return {
+        "eval_id": metrics.eval_id,
+        "timestamp": metrics.timestamp,
+        "prompt_hash": metrics.prompt_hash,
+        "prompt_preview": metrics.prompt_preview,
+        "num_tasks": metrics.num_tasks,
+        "num_passed": metrics.num_passed,
+        "pass_rate": metrics.pass_rate,
+        "avg_steps": metrics.avg_steps,
+        "avg_tokens": metrics.avg_tokens,
+        "total_steps": metrics.total_steps,
+        "total_tokens": metrics.total_tokens,
+        "task_metrics": [
+            {
+                "instance_id": tm.instance_id,
+                "success": tm.success,
+                "score": tm.score,
+                "steps": tm.steps,
+                "estimated_tokens": tm.estimated_tokens,
+                "has_patch": tm.has_patch,
+            }
+            for tm in metrics.task_metrics
+        ],
+    }
 
 
 @dataclass
@@ -92,11 +152,14 @@ class ExperimentLogger:
         short_id = uuid.uuid4().hex[:6]
 
         if run_name:
-            self.run_id = run_name
+            self.run_id = _sanitize_run_id(run_name) or f"run_{timestamp}_{short_id}"
         elif repo:
-            # Extract short repo name (e.g., "pygments" from "pygments__pygments")
-            short_repo = repo.split("__")[1]
-            self.run_id = f"run_{short_repo}_{timestamp}_{short_id}"
+            # Extract short repo name (e.g., "pygments" from "pygments__pygments", "org/repo", or "pygments")
+            short_repo = _extract_short_repo(repo)
+            if short_repo:
+                self.run_id = f"run_{short_repo}_{timestamp}_{short_id}"
+            else:
+                self.run_id = f"run_{timestamp}_{short_id}"
         else:
             self.run_id = f"run_{timestamp}_{short_id}"
 
@@ -115,18 +178,33 @@ class ExperimentLogger:
         self.summary_file = self.log_dir / "summary.json"
         self.config_file = self.log_dir / "config.json"
 
+        self._lock = threading.Lock()
+        self._iterations_fh: Any = None
+        self._proposer_fh: Any = None
+        self._closed = False
+
         # Track experiment state
         self.eval_count = 0  # Number of evaluate() calls
         self.all_evals: list[EvalBatchMetrics] = []
         self.baseline_metrics: EvalBatchMetrics | None = None
         self.prompts_seen: dict[str, str] = {}  # prompt_hash -> full prompt
 
-        # Create symlink to latest run for easy access
+        # Atomically update symlink to latest run (graceful fallback on platforms without symlinks)
         latest_link = self.base_log_dir / "latest"
-        if latest_link.is_symlink():
-            latest_link.unlink()
-        if not latest_link.exists():
-            latest_link.symlink_to(self.run_id)
+        try:
+            if os.name != "nt":
+                tmp_link = self.base_log_dir / f".latest.{short_id}.tmp"
+                if tmp_link.is_symlink() or tmp_link.exists():
+                    tmp_link.unlink()
+                os.symlink(self.run_id, tmp_link)
+                os.replace(tmp_link, latest_link)
+            else:
+                if latest_link.is_symlink():
+                    latest_link.unlink()
+                if not latest_link.exists():
+                    latest_link.symlink_to(self.run_id)
+        except OSError:
+            pass
 
         print("📊 Experiment logger initialized")
         print(f"   Run ID: {self.run_id}")
@@ -136,18 +214,56 @@ class ExperimentLogger:
         print(f"   Prompts: {self.prompts_dir.name}/")
         print(f"   Latest symlink: {latest_link}")
 
+    def close(self) -> None:
+        """Flush and close open JSONL log handles."""
+        with self._lock:
+            self._closed = True
+            for attr in ("_iterations_fh", "_proposer_fh"):
+                fh = getattr(self, attr, None)
+                if fh is not None:
+                    setattr(self, attr, None)
+                    try:
+                        fh.flush()
+                    except Exception:
+                        pass
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+
+    def __enter__(self) -> ExperimentLogger:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def save_config(self, config: dict[str, Any]):
         """Save experiment configuration at the start of the run."""
         config_with_meta = {"run_id": self.run_id, "start_time": self.start_time.isoformat(), **config}
-        with open(self.config_file, "w") as f:
+        with open(self.config_file, "w", encoding="utf-8") as f:
             json.dump(config_with_meta, f, indent=2)
         print(f"   Config saved: {self.config_file.name}")
 
     def _prompt_hash(self, prompt: str) -> str:
         """Short hash for prompt identification."""
-        import hashlib
-
         return hashlib.md5(prompt.encode()).hexdigest()[:8]
+
+    def _write_jsonl(self, attr: str, path: Path, line: str) -> None:
+        """Append one JSONL line via a persistent flushed file handle (caller holds self._lock)."""
+        if self._closed:
+            return
+        fh = getattr(self, attr, None)
+        if fh is None or fh.closed:
+            fh = open(path, "a", encoding="utf-8")
+            setattr(self, attr, fh)
+        fh.write(line)
+        fh.flush()
 
     def log_eval_batch(
         self,
@@ -169,75 +285,86 @@ class ExperimentLogger:
         """
         timestamp = datetime.now().isoformat()
         prompt_hash = self._prompt_hash(prompt)
-        eval_id = self.eval_count
 
-        # Track unique prompts
-        if prompt_hash not in self.prompts_seen:
-            self.prompts_seen[prompt_hash] = prompt
-
-        # Build per-task metrics
-        task_metrics = []
-        for _i, (output, score, task_id) in enumerate(zip(outputs, scores, task_ids, strict=False)):
-            tm = TaskMetrics(
-                instance_id=task_id,
-                success=score == 1.0,
-                score=score,
-                steps=output.get("steps", 0),
-                estimated_tokens=output.get("estimated_tokens", 0),
-                has_patch=bool(output.get("patch", "").strip()),
+        # Single pass over task results to construct TaskMetrics and aggregates together
+        task_metrics: list[TaskMetrics] = []
+        tm_append = task_metrics.append
+        num_passed = 0
+        total_steps = 0
+        total_tokens = 0
+        for output, score, task_id in zip(outputs, scores, task_ids, strict=False):
+            passed = score == 1.0
+            if passed:
+                num_passed += 1
+            steps = output.get("steps", 0)
+            tokens = output.get("estimated_tokens", 0)
+            total_steps += steps
+            total_tokens += tokens
+            patch = output.get("patch")
+            has_patch = bool(patch.strip()) if type(patch) is str else bool(patch)
+            tm_append(
+                TaskMetrics(
+                    instance_id=task_id,
+                    success=passed,
+                    score=score,
+                    steps=steps,
+                    estimated_tokens=tokens,
+                    has_patch=has_patch,
+                )
             )
-            task_metrics.append(tm)
 
-        # Aggregate metrics
-        num_passed = sum(1 for s in scores if s == 1.0)
-        total_steps = sum(tm.steps for tm in task_metrics)
-        total_tokens = sum(tm.estimated_tokens for tm in task_metrics)
+        num_tasks = len(scores)
+        inv_n = (1.0 / num_tasks) if num_tasks else 0.0
 
-        # Create prompt preview (first 100 chars, single line)
-        prompt_preview = prompt.replace("\n", " ")[:100] + "..." if len(prompt) > 100 else prompt.replace("\n", " ")
+        # Replacing 1-char '\n' with 1-char ' ' preserves indices, so slicing first
+        # avoids scanning/copying arbitrarily large prompt strings.
+        preview = prompt[:100].replace("\n", " ")
+        prompt_preview = preview + "..." if len(prompt) > 100 else preview
 
-        metrics = EvalBatchMetrics(
-            eval_id=eval_id,
-            timestamp=timestamp,
-            prompt_hash=prompt_hash,
-            prompt_preview=prompt_preview,
-            num_tasks=len(scores),
-            num_passed=num_passed,
-            pass_rate=num_passed / len(scores) if scores else 0.0,
-            avg_steps=total_steps / len(scores) if scores else 0.0,
-            avg_tokens=total_tokens / len(scores) if scores else 0.0,
-            total_steps=total_steps,
-            total_tokens=total_tokens,
-            task_metrics=task_metrics,
-        )
+        with self._lock:
+            eval_id = self.eval_count
+            is_new_hash = prompt_hash not in self.prompts_seen
+            if is_new_hash:
+                self.prompts_seen[prompt_hash] = prompt
+                prompt_file = self.prompts_dir / f"prompt_{prompt_hash}.txt"
+                if not prompt_file.exists():
+                    prompt_file.write_text(prompt, encoding="utf-8")
+            is_new_prompt = eval_id > 0 and is_new_hash
 
-        # Track baseline for comparison
-        if is_baseline or eval_id == 0:
-            self.baseline_metrics = metrics
+            metrics = EvalBatchMetrics(
+                eval_id=eval_id,
+                timestamp=timestamp,
+                prompt_hash=prompt_hash,
+                prompt_preview=prompt_preview,
+                num_tasks=num_tasks,
+                num_passed=num_passed,
+                pass_rate=num_passed * inv_n,
+                avg_steps=total_steps * inv_n,
+                avg_tokens=total_tokens * inv_n,
+                total_steps=total_steps,
+                total_tokens=total_tokens,
+                task_metrics=task_metrics,
+            )
 
-        self.all_evals.append(metrics)
-        self.eval_count += 1
+            # Track baseline for comparison
+            if is_baseline or eval_id == 0:
+                self.baseline_metrics = metrics
 
-        # Write to JSONL (one line per eval batch)
-        with open(self.iterations_file, "a") as f:
-            # Convert dataclass to dict, handling nested dataclasses
-            data = asdict(metrics)
-            f.write(json.dumps(data) + "\n")
+            self.all_evals.append(metrics)
+            self.eval_count = eval_id + 1
+            num_unique_prompts = len(self.prompts_seen)
 
-        # Save prompt to file (only if new prompt)
-        prompt_file = self.prompts_dir / f"prompt_{prompt_hash}.txt"
-        if not prompt_file.exists():
-            with open(prompt_file, "w") as f:
-                f.write(prompt)
+            # Write directly to JSONL without dataclasses.asdict() deepcopy overhead
+            line = json.dumps(_eval_batch_to_dict(metrics)) + "\n"
+            self._write_jsonl("_iterations_fh", self.iterations_file, line)
 
         # Print summary
-        is_new_prompt = len(self.prompts_seen) > 1 and prompt_hash == list(self.prompts_seen.keys())[-1]
         label = "BASELINE" if is_baseline else f"Eval #{eval_id}"
         if is_new_prompt:
             label += " (NEW PROMPT)"
-        print(f"\n📈 [{label}] {num_passed}/{len(scores)} passed ({metrics.pass_rate * 100:.1f}%)")
+        print(f"\n📈 [{label}] {num_passed}/{num_tasks} passed ({metrics.pass_rate * 100:.1f}%)")
         print(f"   Avg steps: {metrics.avg_steps:.1f}, Avg tokens: {metrics.avg_tokens:.0f}")
-        print(f"   Prompt: {prompt_hash} ({len(self.prompts_seen)} unique prompts seen)")
+        print(f"   Prompt: {prompt_hash} ({num_unique_prompts} unique prompts seen)")
 
         return metrics
 
@@ -247,29 +374,29 @@ class ExperimentLogger:
         """
         timestamp = datetime.now().isoformat()
 
-        proposer_input = ProposerInput(
-            iteration=iteration,
-            timestamp=timestamp,
-            current_prompt=current_prompt,
-            reflection_records=reflection_records,
-        )
+        # Build payload dict directly to avoid ProposerInput + asdict() deepcopying
+        # the entire reflection_records structure.
+        payload = {
+            "iteration": iteration,
+            "timestamp": timestamp,
+            "current_prompt": current_prompt,
+            "reflection_records": reflection_records,
+        }
+        jsonl_line = json.dumps(payload) + "\n"
 
-        # Write to JSONL
-        with open(self.proposer_file, "a") as f:
-            data = asdict(proposer_input)
-            f.write(json.dumps(data) + "\n")
-
-        # Also save a readable version
         readable_file = self.prompts_dir / f"proposer_input_{iteration:03d}.txt"
-        with open(readable_file, "w") as f:
-            f.write(f"=== PROPOSER INPUT FOR ITERATION {iteration} ===\n")
-            f.write(f"Timestamp: {timestamp}\n\n")
-            f.write(f"=== CURRENT PROMPT ===\n{current_prompt}\n\n")
-            f.write(f"=== REFLECTION RECORDS ({len(reflection_records)} tasks) ===\n")
-            for i, record in enumerate(reflection_records):
-                f.write(f"\n--- Task {i + 1} ---\n")
-                f.write(json.dumps(record, indent=2))
-                f.write("\n")
+        with self._lock:
+            self._write_jsonl("_proposer_fh", self.proposer_file, jsonl_line)
+            with open(readable_file, "w", encoding="utf-8") as f:
+                write = f.write
+                write(f"=== PROPOSER INPUT FOR ITERATION {iteration} ===\n")
+                write(f"Timestamp: {timestamp}\n\n")
+                write(f"=== CURRENT PROMPT ===\n{current_prompt}\n\n")
+                write(f"=== REFLECTION RECORDS ({len(reflection_records)} tasks) ===\n")
+                for i, record in enumerate(reflection_records):
+                    write(f"\n--- Task {i + 1} ---\n")
+                    write(json.dumps(record, indent=2))
+                    write("\n")
 
         print(f"   📝 Proposer input logged ({len(reflection_records)} reflection records)")
 
@@ -323,7 +450,7 @@ class ExperimentLogger:
             "extra_info": extra_info or {},
         }
 
-        with open(self.summary_file, "w") as f:
+        with open(self.summary_file, "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2)
 
         print(f"\n{'=' * 60}")
