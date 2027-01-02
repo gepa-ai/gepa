@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from typing import Any
 
 import dspy
@@ -12,6 +13,84 @@ logger = logging.getLogger(__name__)
 
 # Type alias for reflective examples
 ReflectiveExample = dict[str, Any]
+
+_HEADING_PREFIXES: tuple[str, ...] = ("#", "##", "###", "####", "#####", "######")
+
+_ERROR_PATTERN_RE = re.compile(r"\b(?:incorrect(?:ly)?|inaccurate(?:ly)?|wrong(?:ly)?|errors?|failed|missing)\b")
+_SUCCESS_PATTERN_RE = re.compile(r"\b(?:correct(?:ly)?|good|accurate(?:ly)?|well|successfully)\b")
+_NEGATION_PREFIX_RE = re.compile(r"\b(?:not|no|never)\s+$")
+_KNOWLEDGE_GAP_PATTERN_RE = re.compile(r"\b(?:domain|specific|context|background)\b")
+_SHOULD_KNOW_PATTERN_RE = re.compile(r"\bshould\s+know\b")
+
+
+def _noop_tool_func(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+def _render_markdown_value(
+    value: Any,
+    level: int,
+    parts: list[str],
+    example_images: list[Type] | None = None,
+) -> None:
+    if type(value) is str:
+        parts.append(f"{value.strip()}\n\n")
+        return
+    if example_images is not None and isinstance(value, Type):
+        image_idx = len(example_images) + 1
+        example_images.append(value)
+        parts.append(f"[IMAGE-{image_idx} - see visual content]\n\n")
+    elif isinstance(value, dict):
+        if not value:
+            parts.append("\n")
+            return
+        heading = _HEADING_PREFIXES[level - 1]
+        next_level = level + 1 if level < 6 else 6
+        for key, val in value.items():
+            parts.append(f"{heading} {key}\n")
+            _render_markdown_value(val, next_level, parts, example_images)
+    elif isinstance(value, list | tuple):
+        if not value:
+            parts.append("\n")
+            return
+        heading = _HEADING_PREFIXES[level - 1]
+        next_level = level + 1 if level < 6 else 6
+        for index, item in enumerate(value, 1):
+            parts.append(f"{heading} Item {index}\n")
+            _render_markdown_value(item, next_level, parts, example_images)
+    else:
+        parts.append(f"{str(value).strip()}\n\n")
+
+
+def _format_examples_markdown(
+    reflective_dataset: list[ReflectiveExample],
+    *,
+    capture_images: bool = False,
+) -> tuple[str, dict[int, list[Type]]]:
+    parts: list[str] = []
+    image_map: dict[int, list[Type]] = {}
+    total_images = 0
+
+    for i, sample in enumerate(reflective_dataset):
+        if i > 0:
+            parts.append("\n\n")
+        parts.append(f"# Example {i + 1}\n")
+        example_images: list[Type] | None = [] if capture_images else None
+        for key, val in sample.items():
+            parts.append(f"## {key}\n")
+            _render_markdown_value(val, 3, parts, example_images)
+        if example_images:
+            image_map[i] = example_images
+            total_images += len(example_images)
+
+    formatted_text = "".join(parts)
+    if total_images:
+        formatted_text = (
+            f"The examples below include visual content ({total_images} images total). "
+            "Please analyze both the text and visual elements when suggesting improvements.\n\n" + formatted_text
+        )
+
+    return formatted_text, image_map
 
 
 class GenerateEnhancedMultimodalInstructionFromFeedback(dspy.Signature):
@@ -77,17 +156,14 @@ class SingleComponentMultiModalProposer(dspy.Module):
         # Format examples with enhanced pattern recognition
         formatted_examples, image_map = self._format_examples_with_pattern_analysis(reflective_dataset)
 
-        # Build kwargs for the prediction call
-        predict_kwargs = {
-            "current_instruction": current_instruction,
-            "examples_with_feedback": formatted_examples,
-        }
-
         # Create a rich multimodal examples_with_feedback that includes both text and images
-        predict_kwargs["examples_with_feedback"] = self._create_multimodal_examples(formatted_examples, image_map)
+        multimodal_examples = self._create_multimodal_examples(formatted_examples, image_map)
 
         # Use current dspy LM settings (GEPA will pass reflection_lm via context)
-        result = self.propose_instruction(**predict_kwargs)
+        result = self.propose_instruction(
+            current_instruction=current_instruction,
+            examples_with_feedback=multimodal_examples,
+        )
 
         return result.improved_instruction
 
@@ -124,39 +200,64 @@ class SingleComponentMultiModalProposer(dspy.Module):
         - Domain knowledge gaps: Missing information that should be included
         - Task-specific guidance: Specific requirements or edge cases
         """
-        analysis = {
-            "error_patterns": [],
-            "success_patterns": [],
-            "domain_knowledge_gaps": [],
+        error_patterns: list[str] = []
+        success_patterns: list[str] = []
+        domain_knowledge_gaps: list[str] = []
+
+        error_search = _ERROR_PATTERN_RE.search
+        success_finditer = _SUCCESS_PATTERN_RE.finditer
+        negation_search = _NEGATION_PREFIX_RE.search
+        knowledge_search = _KNOWLEDGE_GAP_PATTERN_RE.search
+        should_know_search = _SHOULD_KNOW_PATTERN_RE.search
+
+        for example in reflective_dataset:
+            raw_feedback = example.get("Feedback")
+            if not isinstance(raw_feedback, str) or not raw_feedback:
+                continue
+
+            feedback = raw_feedback.lower()
+
+            if (
+                "incorrect" in feedback
+                or "inaccurate" in feedback
+                or "wrong" in feedback
+                or "error" in feedback
+                or "failed" in feedback
+                or "missing" in feedback
+            ) and error_search(feedback) is not None:
+                error_patterns.append(feedback)
+
+            if (
+                "correct" in feedback
+                or "good" in feedback
+                or "accurate" in feedback
+                or "well" in feedback
+                or "successfully" in feedback
+            ):
+                for match in success_finditer(feedback):
+                    if negation_search(feedback, 0, match.start()) is None:
+                        success_patterns.append(feedback)
+                        break
+
+            if (
+                ("domain" in feedback or "specific" in feedback or "context" in feedback or "background" in feedback)
+                and knowledge_search(feedback) is not None
+            ) or ("should" in feedback and "know" in feedback and should_know_search(feedback) is not None):
+                domain_knowledge_gaps.append(feedback)
+
+        analysis: dict[str, Any] = {
+            "error_patterns": error_patterns,
+            "success_patterns": success_patterns,
+            "domain_knowledge_gaps": domain_knowledge_gaps,
             "task_specific_guidance": [],
             "summary": "",
         }
 
-        # Simple pattern recognition - could be enhanced further
-        for example in reflective_dataset:
-            feedback = example.get("Feedback", "").lower()
-
-            # Identify error patterns
-            if any(error_word in feedback for error_word in ["incorrect", "wrong", "error", "failed", "missing"]):
-                analysis["error_patterns"].append(feedback)
-
-            # Identify success patterns
-            if any(
-                success_word in feedback for success_word in ["correct", "good", "accurate", "well", "successfully"]
-            ):
-                analysis["success_patterns"].append(feedback)
-
-            # Identify domain knowledge needs
-            if any(
-                knowledge_word in feedback
-                for knowledge_word in ["should know", "domain", "specific", "context", "background"]
-            ):
-                analysis["domain_knowledge_gaps"].append(feedback)
-
         # Create summary if patterns were found
-        if any(analysis[key] for key in ["error_patterns", "success_patterns", "domain_knowledge_gaps"]):
+        if error_patterns or success_patterns or domain_knowledge_gaps:
             analysis["summary"] = (
-                f"Patterns identified: {len(analysis['error_patterns'])} error(s), {len(analysis['success_patterns'])} success(es), {len(analysis['domain_knowledge_gaps'])} knowledge gap(s)"
+                f"Patterns identified: {len(error_patterns)} error(s), "
+                f"{len(success_patterns)} success(es), {len(domain_knowledge_gaps)} knowledge gap(s)"
             )
 
         return analysis
@@ -193,64 +294,7 @@ class SingleComponentMultiModalProposer(dspy.Module):
         Returns:
             tuple: (formatted_text, image_map) where image_map maps example_index -> list[images]
         """
-
-        def render_value_with_images(value, level=3, example_images=None):
-            if example_images is None:
-                example_images = []
-
-            if isinstance(value, Type):
-                image_idx = len(example_images) + 1
-                example_images.append(value)
-                return f"[IMAGE-{image_idx} - see visual content]\n\n"
-            elif isinstance(value, dict):
-                s = ""
-                for k, v in value.items():
-                    s += f"{'#' * level} {k}\n"
-                    s += render_value_with_images(v, min(level + 1, 6), example_images)
-                if not value:
-                    s += "\n"
-                return s
-            elif isinstance(value, list | tuple):
-                s = ""
-                for i, item in enumerate(value):
-                    s += f"{'#' * level} Item {i + 1}\n"
-                    s += render_value_with_images(item, min(level + 1, 6), example_images)
-                if not value:
-                    s += "\n"
-                return s
-            else:
-                return f"{str(value).strip()}\n\n"
-
-        def convert_sample_to_markdown_with_images(sample, example_num):
-            example_images = []
-            s = f"# Example {example_num}\n"
-
-            for key, val in sample.items():
-                s += f"## {key}\n"
-                s += render_value_with_images(val, level=3, example_images=example_images)
-
-            return s, example_images
-
-        formatted_parts = []
-        image_map = {}
-
-        for i, example_data in enumerate(reflective_dataset):
-            formatted_example, example_images = convert_sample_to_markdown_with_images(example_data, i + 1)
-            formatted_parts.append(formatted_example)
-
-            if example_images:
-                image_map[i] = example_images
-
-        formatted_text = "\n\n".join(formatted_parts)
-
-        if image_map:
-            total_images = sum(len(imgs) for imgs in image_map.values())
-            formatted_text = (
-                f"The examples below include visual content ({total_images} images total). "
-                "Please analyze both the text and visual elements when suggesting improvements.\n\n" + formatted_text
-            )
-
-        return formatted_text, image_map
+        return _format_examples_markdown(reflective_dataset, capture_images=True)
 
     def _create_multimodal_examples(self, formatted_text: str, image_map: dict[int, list[Type]]) -> Any:
         """
@@ -263,13 +307,9 @@ class SingleComponentMultiModalProposer(dspy.Module):
         if not image_map:
             return formatted_text
 
-        # Collect all images from all examples
-        all_images = []
+        multimodal_content: list[Any] = [formatted_text]
         for example_images in image_map.values():
-            all_images.extend(example_images)
-
-        multimodal_content = [formatted_text]
-        multimodal_content.extend(all_images)
+            multimodal_content.extend(example_images)
         return multimodal_content
 
 
@@ -376,42 +416,46 @@ class ToolProposer(ProposalFn):
         for module_key in components_to_update:
             if module_key not in candidate or module_key not in reflective_dataset:
                 logger.debug(
-                    f"Skipping {module_key}: not in candidate={module_key not in candidate}, not in "
-                    "reflective_dataset={module_key not in reflective_dataset}"
+                    "Skipping %s: not in candidate=%s, not in reflective_dataset=%s",
+                    module_key,
+                    module_key not in candidate,
+                    module_key not in reflective_dataset,
                 )
                 continue
             current_module_config = json.loads(candidate[module_key])
 
             # Predictor keys: ReAct has 2 predictors (react + extract)
             predictor_keys = [k for k, v in current_module_config.items() if isinstance(v, str)]
+            if not predictor_keys:
+                raise ValueError(f"Module '{module_key}' config contains no predictor instruction keys.")
             primary_predictor_key = predictor_keys[0]
             extract_predictor_key = predictor_keys[1] if len(predictor_keys) > 1 else None
 
             # Reconstruct Tool objects from JSON (func is placeholder since it can't be serialized)
-            current_tools_dict = current_module_config.get("tools", {})
-            tools_list = []
+            current_tools_dict = current_module_config.get("tools") or {}
+            tools_list: list[dspy.Tool] = []
+            tool_schemas: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
             for tool_name, tool_info in current_tools_dict.items():
+                tool_args = tool_info.get("args") or {}
                 tool = dspy.Tool(
-                    func=lambda *args, **kwargs: None,  # Placeholder - Tool requires Callable, but only schema is used
+                    func=_noop_tool_func,  # Placeholder - Tool requires Callable, but only schema is used
                     name=tool_name,
                     desc=tool_info.get("desc", ""),
                 )
-                tool.args = tool_info.get("args", {})
+                tool.args = tool_args
                 tools_list.append(tool)
+                tool_schemas.append((tool_name, tool_info, tool_args))
 
             # Build dynamic signature with tool-specific output fields
             signature = GenerateImprovedToolModuleDescriptionsFromFeedback
 
-            for tool in tools_list:
-                tool_name = tool.name
-                tool_info = current_tools_dict[tool_name]
-
+            for tool_name, _tool_info, tool_args in tool_schemas:
                 signature = signature.append(
                     f"improved_tool_{tool_name}_desc",
                     dspy.OutputField(desc=f"Improved description of tool '{tool_name}'", default=None),
                 )
 
-                for arg_name in tool_info["args"].keys():
+                for arg_name in tool_args:
                     signature = signature.append(
                         f"improved_tool_{tool_name}_arg_{arg_name}_desc",
                         dspy.OutputField(
@@ -420,7 +464,7 @@ class ToolProposer(ProposalFn):
                         ),
                     )
 
-            kwargs = {
+            kwargs: dict[str, Any] = {
                 "current_predictor_instruction": current_module_config[primary_predictor_key],
                 "current_tools": tools_list,
                 "examples_with_feedback": self._format_examples(reflective_dataset[module_key]),
@@ -440,61 +484,44 @@ class ToolProposer(ProposalFn):
             result = propose_descriptions(**kwargs)
 
             # Build improved config (reflection LM returns None to keep original, or new text)
-            improved_module_config = {}
+            improved_module_config: dict[str, Any] = {}
 
-            if result.improved_predictor_instruction is not None:
-                improved_module_config[primary_predictor_key] = result.improved_predictor_instruction
+            improved_primary = getattr(result, "improved_predictor_instruction", None)
+            improved_module_config[primary_predictor_key] = (
+                improved_primary if improved_primary is not None else current_module_config[primary_predictor_key]
+            )
 
-            if extract_predictor_key is not None and result.improved_extract_instruction is not None:
-                improved_module_config[extract_predictor_key] = result.improved_extract_instruction
+            if extract_predictor_key is not None:
+                improved_extract = getattr(result, "improved_extract_instruction", None)
+                improved_module_config[extract_predictor_key] = (
+                    improved_extract if improved_extract is not None else current_module_config[extract_predictor_key]
+                )
 
-            improved_module_config["tools"] = {}
-            for tool_name, tool_info in current_tools_dict.items():
-                # Update tool description if LM proposed a change
+            improved_tools: dict[str, Any] = {}
+            for tool_name, tool_info, tool_args in tool_schemas:
+                updated_tool_info = dict(tool_info)
                 improved_tool_desc = getattr(result, f"improved_tool_{tool_name}_desc", None)
                 if improved_tool_desc is not None:
-                    tool_info["desc"] = improved_tool_desc
+                    updated_tool_info["desc"] = improved_tool_desc
 
-                # Update arg descriptions if LM proposed changes
-                for arg_name in tool_info["args"].keys():
-                    improved_tool_arg_desc = getattr(result, f"improved_tool_{tool_name}_arg_{arg_name}_desc", None)
-                    if improved_tool_arg_desc is not None:
-                        tool_info["args"][arg_name]["description"] = improved_tool_arg_desc
+                if tool_args:
+                    updated_args: dict[str, Any] = {}
+                    for arg_name, arg_info in tool_args.items():
+                        updated_arg_info = dict(arg_info) if isinstance(arg_info, dict) else {}
+                        improved_tool_arg_desc = getattr(result, f"improved_tool_{tool_name}_arg_{arg_name}_desc", None)
+                        if improved_tool_arg_desc is not None:
+                            updated_arg_info["description"] = improved_tool_arg_desc
+                        updated_args[arg_name] = updated_arg_info
+                    updated_tool_info["args"] = updated_args
 
-                improved_module_config["tools"][tool_name] = tool_info
+                improved_tools[tool_name] = updated_tool_info
 
+            improved_module_config["tools"] = improved_tools
             updated_components[module_key] = json.dumps(improved_module_config, indent=2)
 
         return updated_components
 
     def _format_examples(self, reflective_dataset: list[ReflectiveExample]) -> str:
         """Format reflective examples using GEPA's markdown structure."""
-
-        def render_value(value, level=3):
-            if isinstance(value, dict):
-                s = ""
-                for key, val in value.items():
-                    s += f"{'#' * level} {key}\n"
-                    s += render_value(val, min(level + 1, 6))
-                if not value:
-                    s += "\n"
-                return s
-            if isinstance(value, list | tuple):
-                s = ""
-                for index, item in enumerate(value):
-                    s += f"{'#' * level} Item {index + 1}\n"
-                    s += render_value(item, min(level + 1, 6))
-                if not value:
-                    s += "\n"
-                return s
-            return f"{str(value).strip()}\n\n"
-
-        def convert_sample_to_markdown(sample, example_num):
-            s = f"# Example {example_num}\n"
-            for key, val in sample.items():
-                s += f"## {key}\n"
-                s += render_value(val, level=3)
-            return s
-
-        formatted_parts = [convert_sample_to_markdown(example, i + 1) for i, example in enumerate(reflective_dataset)]
-        return "\n\n".join(formatted_parts)
+        formatted, _ = _format_examples_markdown(reflective_dataset, capture_images=False)
+        return formatted
