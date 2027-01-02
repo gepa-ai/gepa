@@ -23,6 +23,11 @@ AncestorLog = tuple[int, int, int]
 MergeDescription = tuple[int, int, tuple[int, ...]]
 MergeAttempt = tuple[Candidate, ProgramIdx, ProgramIdx, ProgramIdx] | None
 
+# Lookup table mapping each byte (0..255) to the offsets of its set bits (0..7).
+_BYTE_SET_BITS: tuple[tuple[int, ...], ...] = tuple(
+    tuple(bit for bit in range(8) if byte & (1 << bit)) for byte in range(256)
+)
+
 
 def does_triplet_have_desirable_predictors(
     program_candidates: Sequence[Candidate],
@@ -30,17 +35,16 @@ def does_triplet_have_desirable_predictors(
     id1: ProgramIdx,
     id2: ProgramIdx,
 ) -> bool:
-    found_predictors: list[tuple[int, int]] = []
-    pred_names = list(program_candidates[ancestor].keys())
-    for pred_idx, pred_name in enumerate(pred_names):
-        pred_anc = program_candidates[ancestor][pred_name]
-        pred_id1 = program_candidates[id1][pred_name]
-        pred_id2 = program_candidates[id2][pred_name]
-        if (pred_anc == pred_id1 or pred_anc == pred_id2) and pred_id1 != pred_id2:
-            same_as_ancestor_id = 1 if pred_anc == pred_id1 else 2
-            found_predictors.append((pred_idx, same_as_ancestor_id))
+    cand_ancestor = program_candidates[ancestor]
+    cand_id1 = program_candidates[id1]
+    cand_id2 = program_candidates[id2]
+    for pred_name, pred_anc in cand_ancestor.items():
+        pred_id1 = cand_id1[pred_name]
+        pred_id2 = cand_id2[pred_name]
+        if pred_id1 != pred_id2 and (pred_anc == pred_id1 or pred_anc == pred_id2):
+            return True
 
-    return len(found_predictors) > 0
+    return False
 
 
 def filter_ancestors(
@@ -51,12 +55,17 @@ def filter_ancestors(
     agg_scores: Sequence[float],
     program_candidates: Sequence[Candidate],
 ) -> list[ProgramIdx]:
+    performed = merges_performed[0]
+    performed_lookup: set[AncestorLog] | list[AncestorLog] = set(performed) if len(performed) > 4 else performed
+    score_i = agg_scores[i]
+    score_j = agg_scores[j]
     filtered_ancestors: list[ProgramIdx] = []
     for ancestor in common_ancestors:
-        if (i, j, ancestor) in merges_performed[0]:
+        if (i, j, ancestor) in performed_lookup:
             continue
 
-        if agg_scores[ancestor] > agg_scores[i] or agg_scores[ancestor] > agg_scores[j]:
+        score_anc = agg_scores[ancestor]
+        if score_anc > score_i or score_anc > score_j:
             continue
 
         if not does_triplet_have_desirable_predictors(program_candidates, ancestor, i, j):
@@ -75,44 +84,151 @@ def find_common_ancestor_pair(
     program_candidates: Sequence[Candidate],
     max_attempts: int = 10,
 ) -> tuple[int, int, int] | None:
-    def get_ancestors(node: int, ancestors_found: set[int]) -> list[int]:
-        # Long mutation lineages can exceed Python's recursion limit.
-        pending = list(reversed(parent_list[node]))
-        while pending:
-            parent = pending.pop()
-            if parent is not None and parent not in ancestors_found:
-                ancestors_found.add(parent)
-                pending.extend(reversed(parent_list[parent]))
+    if len(program_indexes) < 2:
+        return None
 
-        return list(ancestors_found)
+    prog_seq = program_indexes if isinstance(program_indexes, (list, tuple)) else list(program_indexes)
+    performed_list = merges_performed[0]
+    performed_lookup: set[AncestorLog] | list[AncestorLog] = (
+        set(performed_list) if len(performed_list) > 4 else performed_list
+    )
+
+    # Lazily compute per-node ancestor bitmasks across attempts within this call.
+    # Bit k is 1 iff program k is a strict ancestor of the node. Iterative
+    # post-order DFS handles arbitrarily deep lineages without recursion limits
+    # and terminates cleanly even on malformed cyclic inputs.
+    ancestor_masks: dict[int, int] = {}
+
+    def get_ancestor_mask(node: int) -> int:
+        cached = ancestor_masks.get(node)
+        if cached is not None:
+            return cached
+        parents = parent_list[node]
+        if len(parents) == 1:
+            parent = parents[0]
+            if parent is None:
+                ancestor_masks[node] = 0
+                return 0
+            cached_parent = ancestor_masks.get(parent)
+            if cached_parent is not None:
+                mask = cached_parent | (1 << parent)
+                ancestor_masks[node] = mask
+                return mask
+        stack: list[tuple[int, int]] = [(node, 0)]
+        visiting = {node}
+        while stack:
+            u, idx = stack[-1]
+            parents_u = parent_list[u]
+            if idx < len(parents_u):
+                stack[-1] = (u, idx + 1)
+                parent = parents_u[idx]
+                if parent is not None and parent not in ancestor_masks and parent not in visiting:
+                    visiting.add(parent)
+                    stack.append((parent, 0))
+            else:
+                stack.pop()
+                visiting.discard(u)
+                mask = 0
+                for parent in parents_u:
+                    if parent is not None:
+                        mask |= (1 << parent) | ancestor_masks.get(parent, 0)
+                ancestor_masks[u] = mask
+        return ancestor_masks[node]
 
     for _ in range(max_attempts):
-        if len(program_indexes) < 2:
+        if len(prog_seq) < 2:
             return None
-        i, j = rng.sample(list(program_indexes), 2)
+        i, j = rng.sample(prog_seq, 2)
         if i == j:
             continue
 
         if j < i:
             i, j = j, i
 
-        ancestors_i = get_ancestors(i, set())
-        ancestors_j = get_ancestors(j, set())
+        cand_i = program_candidates[i]
+        cand_j = program_candidates[j]
+        # If both descendants are identical, no ancestor can have desirable predictors.
+        if cand_i == cand_j:
+            continue
 
-        if j in ancestors_i or i in ancestors_j:
+        mask_i = get_ancestor_mask(i)
+        mask_j = get_ancestor_mask(j)
+
+        if ((mask_i >> j) & 1) or ((mask_j >> i) & 1):
             # If one is an ancestor of the other, we cannot merge them
             continue
 
-        common_ancestors = set(ancestors_i) & set(ancestors_j)
-        common_ancestors = filter_ancestors(i, j, common_ancestors, merges_performed, agg_scores, program_candidates)
+        common_mask = mask_i & mask_j
+        if not common_mask:
+            continue
+
+        diff_preds = [(k, v1, cand_j[k]) for k, v1 in cand_i.items() if v1 != cand_j[k]]
+        if not diff_preds:
+            continue
+
+        score_i = agg_scores[i]
+        score_j = agg_scores[j]
+        score_limit = score_i if score_i <= score_j else score_j
+        non_nan = (score_i == score_i) and (score_j == score_j)
+
+        common_ancestors: list[int] = []
+        weights: list[float] = []
+        all_nonneg = True
+        any_pos = False
+
+        if common_mask.bit_count() <= 32:
+            m = common_mask
+            while m:
+                lsb = m & -m
+                ancestor = lsb.bit_length() - 1
+                m ^= lsb
+                if (i, j, ancestor) in performed_lookup:
+                    continue
+                score_anc = agg_scores[ancestor]
+                if (score_anc > score_limit) if non_nan else (score_anc > score_i or score_anc > score_j):
+                    continue
+                cand_anc = program_candidates[ancestor]
+                for pred_name, pred_i, pred_j in diff_preds:
+                    pred_anc = cand_anc[pred_name]
+                    if pred_anc == pred_i or pred_anc == pred_j:
+                        common_ancestors.append(ancestor)
+                        weights.append(score_anc)
+                        if score_anc > 0:
+                            any_pos = True
+                        elif not (score_anc >= 0):
+                            all_nonneg = False
+                        break
+        else:
+            raw = common_mask.to_bytes((common_mask.bit_length() + 7) >> 3, "little")
+            for byte_idx, byte_val in enumerate(raw):
+                if not byte_val:
+                    continue
+                base_bit = byte_idx << 3
+                for bit in _BYTE_SET_BITS[byte_val]:
+                    ancestor = base_bit + bit
+                    if (i, j, ancestor) in performed_lookup:
+                        continue
+                    score_anc = agg_scores[ancestor]
+                    if (score_anc > score_limit) if non_nan else (score_anc > score_i or score_anc > score_j):
+                        continue
+                    cand_anc = program_candidates[ancestor]
+                    for pred_name, pred_i, pred_j in diff_preds:
+                        pred_anc = cand_anc[pred_name]
+                        if pred_anc == pred_i or pred_anc == pred_j:
+                            common_ancestors.append(ancestor)
+                            weights.append(score_anc)
+                            if score_anc > 0:
+                                any_pos = True
+                            elif not (score_anc >= 0):
+                                all_nonneg = False
+                            break
+
         if common_ancestors:
-            # Select a random common ancestor
-            weights = [agg_scores[ancestor] for ancestor in common_ancestors]
             # Negative rewards cannot serve as sampling weights, but their ancestors
             # remain valid merge bases. Keep weighted sampling for nonnegative scores.
-            use_weights = any(weights) and all(weight >= 0 for weight in weights)
+            use_weights = any_pos and all_nonneg
             common_ancestor = rng.choices(
-                list(common_ancestors),
+                common_ancestors,
                 k=1,
                 weights=weights if use_weights else None,
             )[0]
