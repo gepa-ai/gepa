@@ -1,5 +1,6 @@
 import logging
 import random
+import traceback
 from typing import Any, Callable
 
 import dspy
@@ -36,7 +37,7 @@ def _trajectory_field_grew(key: str, prev: Any, curr: Any) -> bool:
     """
     if key.lower() != "trajectory":
         return False
-    if not isinstance(prev, str) or not isinstance(curr, str):
+    if type(prev) is not str or type(curr) is not str:
         return False
     return prev != curr and curr.startswith(prev)
 
@@ -53,14 +54,21 @@ def _history_records_previous_call(prev: _TraceInstance, curr: _TraceInstance) -
     object, already grown to the final conversation, on every call. Independent calls, even
     with empty or shared-prefix histories, get distinct History objects and are kept.
     """
-    if not hasattr(prev[2], "values"):
+    prev_outputs = prev[2]
+    if not hasattr(prev_outputs, "values"):
         return False
-    for key, history in prev[1].items():
-        if not isinstance(history, History) or curr[1].get(key) is not history:
+    prev_inputs = prev[1]
+    curr_inputs = curr[1]
+    output_ids: set[int] | None = None
+    for key, history in prev_inputs.items():
+        if not isinstance(history, History) or curr_inputs.get(key) is not history:
             continue
-        outputs = [v for v in prev[2].values() if type(v) not in _SHAREABLE_TYPES]
+        if output_ids is None:
+            output_ids = {id(v) for v in prev_outputs.values() if type(v) not in _SHAREABLE_TYPES}
+            if not output_ids:
+                return False
         for message in history.messages:
-            if isinstance(message, dict) and any(v is out for v in message.values() for out in outputs):
+            if isinstance(message, dict) and any(id(v) in output_ids for v in message.values()):
                 return True
     return False
 
@@ -74,9 +82,21 @@ def _is_cumulative_repeat(prev: _TraceInstance, curr: _TraceInstance) -> bool:
     prev_inputs, curr_inputs = prev[1], curr[1]
     if not isinstance(prev_inputs, dict) or not isinstance(curr_inputs, dict):
         return False
-    for key in prev_inputs.keys() & curr_inputs.keys():
-        if _trajectory_field_grew(key, prev_inputs[key], curr_inputs[key]):
+    if "trajectory" in prev_inputs and "trajectory" in curr_inputs:
+        prev_traj = prev_inputs["trajectory"]
+        curr_traj = curr_inputs["trajectory"]
+        if (
+            type(prev_traj) is str
+            and type(curr_traj) is str
+            and prev_traj != curr_traj
+            and curr_traj.startswith(prev_traj)
+        ):
             return True
+    else:
+        for key, prev_val in prev_inputs.items():
+            if isinstance(key, str) and not key.islower() and key.lower() == "trajectory":
+                if key in curr_inputs and _trajectory_field_grew(key, prev_val, curr_inputs[key]):
+                    return True
     return _history_records_previous_call(prev, curr)
 
 
@@ -126,9 +146,8 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
 
     def build_program(self, candidate: dict[str, str]) -> tuple[dspy.Module, None] | tuple[None, str]:
         candidate_src = candidate["program"]
-        context = {}
-        o = self.load_dspy_program_from_code(candidate_src, context)
-        return o
+        context: dict[str, Any] = {}
+        return self.load_dspy_program_from_code(candidate_src, context)
 
     def load_dspy_program_from_code(
         self,
@@ -136,20 +155,14 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
         context: dict,
     ):
         try:
-            compile(candidate_src, "<string>", "exec")
+            compiled_code = compile(candidate_src, "<string>", "exec")
         except SyntaxError as e:
-            # print(f"Syntax Error in original code {e}")
-            # return None
-            import traceback
-
             tb = traceback.format_exc()
             return None, f"Syntax Error in code: {e}\n{tb}"
 
         try:
-            exec(candidate_src, context)  # expose to current namespace
+            exec(compiled_code, context)  # expose to current namespace
         except Exception as e:
-            import traceback
-
             tb = traceback.format_exc()
             return None, f"Error in executing code: {e}\n{tb}"
 
@@ -160,23 +173,23 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
                 None,
                 "Your code did not define a `program` object. Please define a `program` object which is an instance of `dspy.Module`, either directly by dspy.Predict or dspy.ChainOfThought, or by instantiating a class that inherits from `dspy.Module`.",
             )
-        else:
-            if not isinstance(dspy_program, dspy.Module):
-                return (
-                    None,
-                    f"Your code defined a `program` object, but it is an instance of {type(dspy_program)}, not `dspy.Module`. Please define a `program` object which is an instance of `dspy.Module`, either directly by dspy.Predict or dspy.ChainOfThought, or by instantiating a class that inherits from `dspy.Module`.",
-                )
+        if not isinstance(dspy_program, dspy.Module):
+            return (
+                None,
+                f"Your code defined a `program` object, but it is an instance of {type(dspy_program)}, not `dspy.Module`. Please define a `program` object which is an instance of `dspy.Module`, either directly by dspy.Predict or dspy.ChainOfThought, or by instantiating a class that inherits from `dspy.Module`.",
+            )
 
         dspy_program.set_lm(self.task_lm)
 
         return dspy_program, None
 
     def evaluate(self, batch, candidate, capture_traces=False):
+        batch_len = len(batch)
         program, feedback = self.build_program(candidate)
 
         if program is None:
             return EvaluationBatch(
-                outputs=[None for _ in batch], scores=[self.failure_score for _ in batch], trajectories=feedback
+                outputs=[None] * batch_len, scores=[self.failure_score] * batch_len, trajectories=feedback
             )
 
         if capture_traces:
@@ -200,19 +213,15 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
                 {"example": example, "prediction": Prediction(), "trace": [], "example_ind": i, "score": None}
                 for i, example in enumerate(batch)
             ]
-            outputs: list[Any] = [None] * len(batch)
+            outputs: list[Any] = [None] * batch_len
+            scores: list[Any] = [self.failure_score] * batch_len
             for t in trajs:
-                trajectories[t["example_ind"]] = t
-                outputs[t["example_ind"]] = t["prediction"]
-            scores = []
-            for t in trajectories:
+                idx = t["example_ind"]
+                trajectories[idx] = t
+                outputs[idx] = t["prediction"]
                 score = t.get("score")
-                if score is None:
-                    scores.append(self.failure_score)
-                else:
-                    if hasattr(score, "score"):
-                        score = score["score"]
-                    scores.append(score)
+                if score is not None:
+                    scores[idx] = score["score"] if hasattr(score, "score") else score
             return EvaluationBatch(outputs=outputs, scores=scores, trajectories=trajectories)
         else:
             evaluator = Evaluate(
@@ -222,7 +231,7 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
                 return_all_scores=True,
                 failure_score=self.failure_score,
                 provide_traceback=True,
-                max_errors=len(batch) * 100,
+                max_errors=batch_len * 100 if batch else 100,
             )
             res = evaluator(program)
             outputs = [r[1] for r in res.results]
@@ -240,114 +249,95 @@ class DspyAdapter(GEPAAdapter[Example, TraceData, Prediction]):
         not merged into a neighboring call. Failed program outputs also retain the raw
         completion as parse-error feedback.
         """
-        proposed_program, _ = self.build_program(candidate)
-
         assert set(components_to_update) == {"program"}, f"set(components_to_update) = {set(components_to_update)}"
 
-        ret_d: dict[str, list[dict[str, Any]]] = {}
-
         if isinstance(eval_batch.trajectories, str):
-            feedback = eval_batch.trajectories
-            return {"program": {"Feedback": feedback}}
+            return {"program": [{"Feedback": eval_batch.trajectories}]}
 
-        ########
+        proposed_program, _ = self.build_program(candidate)
+
         items: list[dict[str, Any]] = []
+        named_predictors: list[tuple[str, Any]] | None = None
+        sig_cache: dict[int, tuple[Any, str | None]] = {}
+        failed_pred_type = FailedPrediction
+        history_type = History
+
         for data in eval_batch.trajectories or []:
-            example_data = {}
             trace = data["trace"]
-            example = data["example"]
-            example_data["Program Inputs"] = {**example.inputs()}
-            prediction = data["prediction"]
-            example_data["Program Outputs"] = (
-                _format_failed_prediction(prediction) if isinstance(prediction, FailedPrediction) else {**prediction}
-            )
-            module_score = data["score"]
-
-            if hasattr(module_score, "feedback"):
-                feedback_text = module_score["feedback"]
-            else:
-                feedback_text = None
-
-            if hasattr(module_score, "score"):
-                module_score = module_score["score"]
-
-            trace_instances = trace
-
-            if len(trace_instances) == 0:
+            if not trace:
                 continue
 
-            trace_instances = _select_trace_instances_for_reflection(trace_instances)
+            trace_instances = _select_trace_instances_for_reflection(trace)
 
-            trace_d = []
-            example_data["Program Trace"] = trace_d
+            trace_d: list[dict[str, Any]] = []
             for selected in trace_instances:
-                inputs = selected[1]
-                outputs = selected[2]
+                predictor, inputs, outputs = selected
 
-                pred_name = None
-                for name, predictor in proposed_program.named_predictors():
-                    if predictor.signature.equals(selected[0].signature):
-                        pred_name = name
-                        break
-                assert pred_name is not None, f"Could not find predictor for {selected[0].signature}"
-
-                new_inputs = {}
-                new_outputs = {}
-
-                contains_history = False
-                history_key_name = None
-                for input_key, input_val in inputs.items():
-                    if isinstance(input_val, History):
-                        contains_history = True
-                        assert history_key_name is None
-                        history_key_name = input_key
-
-                if contains_history:
-                    s = "```json\n"
-                    for i, message in enumerate(inputs[history_key_name].messages):
-                        s += f"  {i}: {message}\n"
-                    s += "```"
-                    new_inputs["Context"] = s
-
-                for input_key, input_val in inputs.items():
-                    if contains_history and input_key == history_key_name:
-                        continue
-                    new_inputs[input_key] = str(input_val)
-
-                if isinstance(outputs, FailedPrediction):
-                    new_outputs = _format_failed_prediction(outputs)
+                sig = predictor.signature
+                sig_id = id(sig)
+                cached = sig_cache.get(sig_id)
+                if cached is not None and cached[0] is sig:
+                    pred_name = cached[1]
                 else:
-                    for output_key, output_val in outputs.items():
-                        new_outputs[output_key] = str(output_val)
+                    if named_predictors is None:
+                        named_predictors = [
+                            (name, pred.signature) for name, pred in proposed_program.named_predictors()
+                        ]
+                    pred_name = None
+                    for name, pred_sig in named_predictors:
+                        if pred_sig.equals(sig):
+                            pred_name = name
+                            break
+                    sig_cache[sig_id] = (sig, pred_name)
+                assert pred_name is not None, f"Could not find predictor for {sig}"
 
-                d = {"Called Module": pred_name, "Inputs": new_inputs, "Generated Outputs": new_outputs}
-                # if isinstance(outputs, FailedPrediction):
-                #     adapter = ChatAdapter()
-                #     structure_instruction = ""
-                #     for dd in adapter.format(module.signature, [], {}):
-                #         structure_instruction += dd["role"] + ": " + dd["content"] + "\n"
-                #     d["Feedback"] = "Your output failed to parse. Follow this structure:\n" + structure_instruction
-                #     # d['score'] = self.failure_score
-                # else:
-                # assert fb["score"] == module_score, f"Currently, GEPA only supports feedback functions that return the same score as the module's score. However, the module-level score is {module_score} and the feedback score is {fb.score}."
-                # d['score'] = fb.score
-                trace_d.append(d)
+                new_inputs: dict[str, str] = {}
+                history_val: History | None = None
+                for input_key, input_val in inputs.items():
+                    if isinstance(input_val, history_type):
+                        assert history_val is None
+                        history_val = input_val
+                    else:
+                        new_inputs[input_key] = input_val if type(input_val) is str else str(input_val)
 
-            if feedback_text is not None:
-                example_data["Feedback"] = feedback_text
+                if history_val is not None:
+                    lines = ["```json"]
+                    lines.extend(f"  {i}: {message}" for i, message in enumerate(history_val.messages))
+                    lines.append("```")
+                    new_inputs["Context"] = "\n".join(lines)
+
+                if isinstance(outputs, failed_pred_type):
+                    new_outputs: Any = _format_failed_prediction(outputs)
+                else:
+                    new_outputs = {
+                        output_key: (output_val if type(output_val) is str else str(output_val))
+                        for output_key, output_val in outputs.items()
+                    }
+
+                trace_d.append({"Called Module": pred_name, "Inputs": new_inputs, "Generated Outputs": new_outputs})
+
+            example = data["example"]
+            prediction = data["prediction"]
+            example_data: dict[str, Any] = {
+                "Program Inputs": dict(example.inputs()),
+                "Program Outputs": (
+                    _format_failed_prediction(prediction)
+                    if isinstance(prediction, failed_pred_type)
+                    else dict(prediction)
+                ),
+                "Program Trace": trace_d,
+            }
+
+            module_score = data["score"]
+            if hasattr(module_score, "feedback"):
+                example_data["Feedback"] = module_score["feedback"]
 
             items.append(example_data)
 
         if len(items) == 0:
             raise Exception("No valid predictions found for program.")
 
-        ret_d["program"] = items
-
-        ########
-        if len(ret_d) == 0:
-            raise Exception("No valid predictions found for any module.")
-
-        return ret_d
+        return {"program": items}
 
     def propose_new_texts(
         self,
