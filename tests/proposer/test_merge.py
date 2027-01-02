@@ -427,22 +427,38 @@ def test_merge_proposer_allows_pairs_meeting_overlap_floor(monkeypatch):
         fake_sample,
     )
 
-    monkeypatch.setattr(
-        MergeProposer,
-        "select_eval_subsample_for_merged_program",
-        lambda self, scores1, scores2, num_subsample_ids=5: [0, 1],
-    )
-
     result = proposer.propose(state)
 
     assert result is not None
     assert calls == [True]
     assert result.parent_program_ids == [1, 2]
-    assert result.subsample_indices == [0, 1]
+    assert sorted(result.subsample_indices) == [0, 1]
+    assert result.subsample_scores_before == pytest.approx([0.9, 1.0])
+    assert result.subsample_scores_after == [0.9, 0.9]
     assert proposer.merges_performed[0] == [(1, 2, 0)]
     assert proposer.merges_performed[1] == [(1, 2, ("desc",))]
     assert state.total_num_evals == 2
     assert state.full_program_trace[-1]["merged"] is True
+
+
+@pytest.mark.parametrize("overlap", [0, 1, 4, 5, 10])
+def test_merge_subsample_draws_without_replacement_from_shared_ids(overlap):
+    proposer = MergeProposer(
+        logger=_StubLogger(),
+        valset=_StubValset(),
+        evaluator=lambda batch, prog: (batch, [0.0 for _ in batch], None),
+        use_merge=True,
+        max_merge_invocations=1,
+        rng=random.Random(0),
+    )
+    # A single winning bucket forces the sampler to backfill from unused IDs.
+    scores1 = dict.fromkeys(range(overlap + 1), 1.0)
+    scores2 = dict.fromkeys(range(-1, overlap), 0.0)
+
+    sampled = proposer.select_eval_subsample_for_merged_program(scores1, scores2)
+
+    assert len(sampled) == len(set(sampled)) == min(overlap, 5)
+    assert set(sampled) <= set(range(overlap))
 
 
 def test_sample_and_attempt_merge_skips_merge_identical_to_a_parent(rng):

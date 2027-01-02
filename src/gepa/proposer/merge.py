@@ -290,10 +290,9 @@ class MergeProposer(ProposeNewCandidate[DataId]):
         remaining = num_subsample_ids - len(selected)
         if remaining > 0:
             unused = [idx for idx in common_ids if idx not in selected]
-            if len(unused) >= remaining:
-                selected += self.rng.sample(unused, k=remaining)
-            elif common_ids:
-                selected += self.rng.choices(common_ids, k=remaining)
+            # The overlap floor can be smaller than the requested sample.
+            # Repeating an ID would give its score extra weight in acceptance.
+            selected += self.rng.sample(unused, k=min(remaining, len(unused)))
 
         return selected[:num_subsample_ids]
 
